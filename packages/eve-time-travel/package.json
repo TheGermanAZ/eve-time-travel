@@ -1,0 +1,48 @@
+{
+  "name": "eve-time-travel",
+  "version": "0.1.0",
+  "description": "Drop-in eve extension for durable trace capture, counterfactual step forking, trajectory diffing, and 1-click eve eval codegen.",
+  "type": "module",
+  "eve": {
+    "extension": {
+      "source": "./extension",
+      "dist": "./dist/extension"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.mjs"
+    },
+    "./tools": {
+      "types": "./dist/tools/index.d.ts",
+      "default": "./dist/tools/index.mjs"
+    },
+    "./contracts": {
+      "types": "./dist/extension/lib/contracts.d.ts",
+      "default": "./dist/extension/lib/contracts.mjs"
+    }
+  },
+  "scripts": {
+    "build": "eve extension build",
+    "prepare": "eve extension build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@vercel/blob": "^2.9.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.x",
+    "eve": "1.10.0",
+    "typescript": "7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "peerDependencies": {
+    "eve": "*"
+  }
+}

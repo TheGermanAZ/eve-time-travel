@@ -1,0 +1,228 @@
+# eve-time-travel
+
+**Time-travel debugging for eve agents.** Every agent session becomes a durable trace you can scrub
+step by step, fork at any step with a different tool output, steering message, or model, diff
+against the original trajectory, and export as a regression test for `eve eval`. You get all of it
+by adding one file to your agent.
+
+```ts
+// agent/extensions/time_travel.ts
+import timeTravel from "eve-time-travel";
+
+export default timeTravel({ storage: "auto" });
+```
+
+---
+
+## The problem
+
+Agents fail in ways that are hard to reproduce and harder to fix:
+
+- **Flaky tools.** An upstream returns a 503 on step 4, the agent gives up, and the next run
+  succeeds. You can't tell whether the agent or the API was wrong.
+- **Context bloat.** A tool dumps 700 KB of rows into the context window, and three steps later the
+  model hits `context_length_exceeded`. Nothing in the final reply shows where the tokens went.
+- **"Would it have worked if…?"** Would a different model, a one-line steering hint, or a smaller
+  tool response have saved the run? Today you edit the prompt, re-run everything, burn tokens, and
+  eyeball two transcripts side by side.
+- **Fixes that don't stick.** Even once you know the fix, nothing stops the same failure from
+  coming back next week.
+
+`eve-time-travel` turns each of those into one click: **inspect → fork → diff → export eval**.
+
+## What you get
+
+| Capability | What it does |
+| --- | --- |
+| **Durable trace capture** | A hook records every turn, model step, tool call, Code Mode program, approval, and subagent call as a `TraceRecord` with spans, a per-step token series, and redacted inputs and outputs. |
+| **Step waterfall + token curve** | Interactive timeline of spans plus a cumulative context-token curve. Code Mode steps show how many KB stayed inside the QuickJS VM instead of entering the context window. |
+| **Counterfactual forks** | Branch from step *N*: override the tool output (JSON), inject a steering message, or swap the model (`anthropic/claude-opus-5-5`, `openai/gpt-6-luna`, `anthropic/claude-sonnet-5-5`). Run it as a cheap simulated counterfactual, or `executeLive` on a real eve session. |
+| **Trajectory diff** | LCS-aligned, step-by-step diff (`identical` / `modified` / `added` / `removed`) with the first divergent step, token Δ, duration Δ, outcome change, and a word-level diff of the final reply. |
+| **1-click `eve eval`** | Generates a `*.eval.ts` that stubs every tool with its recorded outcomes (flaky failures replay as `throw`s), asserts tool usage per turn, and checks grounded facts in the reply. A failed source run produces a red test that stays red until the regression is fixed. |
+| **`time_travel__debugger` subagent** | Ask the agent itself to read a trace, find the root cause, and propose which step to fork and how. |
+| **Redaction + retention** | `apiKey`, `token`, `secret`, `password`, and `authorization` values (case- and separator-insensitive, suffix-matched) are replaced with `[REDACTED]` before anything is written. The oldest traces beyond `maxTraces` are pruned. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Browser["Next.js 16 showcase (apps/showcase/app)"]
+    Chat["Live Agent Session<br/>useEveAgent()"]
+    Inspector["Time-Travel Inspector<br/>waterfall · token curve · fork · diff · eval"]
+  end
+
+  subgraph Agent["eve agent (apps/showcase/agent)"]
+    Model["AI Gateway<br/>model routing"]
+    Tools["Triage tools<br/>telemetry · logs · release health"]
+    CodeMode["workflow tool<br/>Code Mode · QuickJS VM"]
+    Gate["gated_patch<br/>ctx.ask approval"]
+    subgraph Ext["eve-time-travel extension (time_travel__*)"]
+      Hook["hooks/capture<br/>span + token recorder"]
+      Channel["channels/devtools<br/>/eve/v1/time-travel/*"]
+      Debugger["subagents/debugger"]
+      Lib["lib: store · fork · diff · eval-codegen"]
+    end
+  end
+
+  Store[("Vercel Blob<br/>or local .data/")]
+  Evals["evals/*.eval.ts<br/>eve eval"]
+
+  Chat -- "/eve/v1/sessions (stream)" --> Agent
+  Agent --> Model
+  Model --> Tools & CodeMode & Gate & Debugger
+  Hook -- "saveTrace()" --> Lib --> Store
+  Inspector -- "GET traces · POST fork · GET diff · GET export-eval" --> Channel --> Lib
+  Inspector -- "Ask debugger (send)" --> Chat
+  Channel -- "export-eval" --> Evals
+```
+
+### HTTP routes
+
+Every route is defined once in `eve-time-travel/contracts` (`TIME_TRAVEL_ROUTES`) and shared by the
+channel and the UI:
+
+| Method | Route | Returns |
+| --- | --- | --- |
+| `GET` | `/eve/v1/time-travel/traces` | `TraceListResponse`: storage mode + every trace (samples included) |
+| `GET` | `/eve/v1/time-travel/traces/:id` | `TraceDetailResponse`: the trace + its forks |
+| `POST` | `/eve/v1/time-travel/traces/:id/fork` | `ForkResponse` for a `ForkRequest` (`branchStepIndex`, overrides, `executeLive`) |
+| `GET` | `/eve/v1/time-travel/traces/:id/diff/:forkId` | `TrajectoryDiff` |
+| `GET` | `/eve/v1/time-travel/traces/:id/export-eval` | `ExportEvalResponse`: `filename`, `code`, `stubCount` |
+
+## Vercel platform capabilities
+
+| Platform piece | How eve-time-travel uses it |
+| --- | --- |
+| **eve Extension** | Ships as one npm package (`eve extension build`). The mount filename becomes the namespace (`time_travel__debugger`, `time_travel__inspect_trace`, …), so any agent adopts it with one file. Config is validated with zod at the mount site. |
+| **AI Gateway + `auto()`** | The agent's models resolve through the AI Gateway. Live forks swap `modelOverride` per branch without new credentials, and `auto()` routing lets the base agent pick a model while forks pin one for comparison. |
+| **Vercel Workflow** | Turns run durably: a session paused on a `ctx.ask` approval or a crashed step resumes from its event log. The capture hook reads that same log, so traces survive restarts and include paused and approval spans. |
+| **Vercel Blob** | With `BLOB_READ_WRITE_TOKEN` set, `storage: "auto"` persists traces to private blobs under `eve-time-travel/traces/`. Locally it falls back to JSON files in `.data/time-travel/` with atomic temp-file + rename writes. The inspector shows which backend is live. |
+| **Vercel Agent Runs** | Deployed sessions show up in the project's Agent Runs view. eve-time-travel adds what that view doesn't have: forking a run at a step and diffing the trajectories. |
+| **Code Mode** | The `workflow` tool runs one JavaScript program in a QuickJS VM that calls tools in memory. Traces record `bytesSavedInVm` per call, and the token curve marks how much context Code Mode kept out of the window. |
+| **`eve eval`** | Exported `*.eval.ts` files drop into `apps/showcase/evals/` and run with `pnpm eval`. They're deterministic because every tool is stubbed with its recorded outcomes. |
+
+## Repository layout
+
+```text
+.
+├── packages/eve-time-travel/     # the extension (publishable)
+│   ├── extension/
+│   │   ├── extension.ts          # defineExtension + config schema
+│   │   ├── hooks/capture.ts      # records spans, tool calls, token series
+│   │   ├── channels/devtools.ts  # /eve/v1/time-travel/* HTTP routes
+│   │   ├── subagents/debugger/   # time_travel__debugger
+│   │   ├── tools/                # inspect_trace, diff_runs, synthesize_eval
+│   │   └── lib/                  # contracts, store, fork, diff, eval-codegen
+│   └── tests/                    # Vitest: store, diff, eval-codegen
+└── apps/showcase/                # demo: eve agent + Next.js 16 DevTools UI
+    ├── agent/                    # triage agent, tools, extension mount
+    ├── app/                      # App Router UI (Tailwind v4)
+    └── evals/                    # eve eval suites
+```
+
+## Local quickstart
+
+Requirements: Node 26, pnpm 12.
+
+```bash
+pnpm install
+
+# Build the extension, then start Next.js. withEve() starts the agent alongside it.
+pnpm dev
+```
+
+Open <http://localhost:3000>. The inspector seeds two sample traces on first run: a failing Lisbon
+trip planner and the counterfactual fork that fixes it. You can explore forks and diffs before
+running anything.
+
+Model calls go through the AI Gateway. Link the project once so local runs get credentials:
+
+```bash
+cd apps/showcase
+eve link
+```
+
+Useful scripts (run them from the repo root):
+
+| Command | What it does |
+| --- | --- |
+| `pnpm dev` | Build the extension and run the showcase (UI + agent) |
+| `pnpm test` | Vitest suite for the extension (`store`, `diff`, `eval-codegen`) |
+| `pnpm typecheck` | Typecheck the extension and the showcase |
+| `pnpm eval` | Run `eve eval` against `apps/showcase/evals/` |
+| `pnpm build` | Build the extension, the agent (`eve build`), and Next.js |
+
+### Configuration
+
+```ts
+// agent/extensions/time_travel.ts
+import timeTravel from "eve-time-travel";
+
+export default timeTravel({
+  storage: "auto",              // "auto" | "blob" | "fs"
+  blobPrefix: "eve-time-travel/",
+  dataDir: ".data/time-travel", // EVE_TIME_TRAVEL_DATA_DIR overrides the default
+  maxTraces: 100,               // samples are never pruned
+  redactKeys: ["apiKey", "token", "secret", "password", "authorization"],
+});
+```
+
+| Env var | Effect |
+| --- | --- |
+| `BLOB_READ_WRITE_TOKEN` | Switches `storage: "auto"` to Vercel Blob |
+| `EVE_TIME_TRAVEL_BLOB_ACCESS` | `public` for public-only Blob stores (the default is `private`) |
+| `EVE_TIME_TRAVEL_DATA_DIR` | Overrides the local trace directory |
+
+## Deploy with `eve deploy`
+
+The app and the agent deploy together as one Vercel project.
+
+```bash
+cd apps/showcase
+
+# 1. Link (or create) the Vercel project. This also gives the AI Gateway OIDC credentials.
+eve link
+
+# 2. Durable trace storage: create a Blob store in the Vercel dashboard
+#    (Storage → Create → Blob) and connect it to the project. That sets BLOB_READ_WRITE_TOKEN.
+
+# 3. Replace placeholderAuth() in agent/channels/eve.ts with your app's auth
+#    (or none() for a public demo). Until then, production browser requests get 401.
+
+# 4. Ship it.
+eve deploy
+```
+
+After the deploy, the inspector's storage badge should read **vercel blob**. Deployed sessions also
+appear in **Agent Runs** in the Vercel dashboard. The devtools routes accept Vercel OIDC
+(your own server code and the eve TUI) and `localDev()` during development. Put them behind your
+app's auth before you expose traces publicly.
+
+## 90-second demo script
+
+> Target: a YouTube short or a conference lightning slot. Screen: the showcase at full width.
+> Voice-over is in quotes.
+
+| Time | On screen | Voice-over |
+| --- | --- | --- |
+| **0:00–0:08** | Landing view: live chat on the left, inspector on the right with the two **sample** traces. | "This is an eve agent with one extra file: eve-time-travel. Every session becomes a trace you can rewind." |
+| **0:08–0:20** | Click **Run Healthy Check**. Text streams in, tool badges tick `running → completed`, and the trace appears in the selector with a **live** badge. | "A normal run: telemetry, release health, a verdict. When the turn settles, it's already captured, with tokens, durations, and every tool output." |
+| **0:20–0:35** | Click **Trigger Flaky API Error**. The `query_error_logs` badge turns red. In the waterfall, the failed span is outlined; click it and the step detail shows the 503. | "Now the upstream flakes. The agent gives up. Normally you'd re-run and hope." |
+| **0:35–0:50** | Click **Fork from Step 1** → the drawer opens. Paste a healthy JSON response, add the steering message "summarize the top 3 signatures", pick **Claude Opus 5.5**, and click **Create fork**. | "Instead, fork from the exact step. Override what the tool returned, add one line of steering, swap the model." |
+| **0:50–1:02** | The diff modal opens on its own: **branch point** at step 1, token Δ, duration Δ, outcome `failed → completed`, and the reply diff highlighted green and red. | "Side by side: where the runs diverge, what it cost, and how the answer changed." |
+| **1:02–1:12** | Select the **Context Bloat + Code Mode** trace. Hover the token curve: the direct call spikes the context, and the Code Mode step shows a green **−680 KB kept in QuickJS VM** marker. | "And context bloat: the direct call pours 700 KB into the window. Code Mode keeps it in the VM. You can see the savings per step." |
+| **1:12–1:22** | Click **Export eve eval** → highlighted TypeScript with stubs for each tool. Click **Download .eval.ts**, then run `pnpm eval` in a terminal: red → (after the fix) green. | "One click turns the failure into a regression test with every tool stubbed from the real run. It stays red until it's fixed." |
+| **1:22–1:30** | Click **Ask time_travel__debugger**. The chat streams a root-cause analysis that names the step to fork. | "Or just ask the debugger. eve-time-travel: rewind, fork, diff, and lock in the fix." |
+
+## Testing
+
+```bash
+pnpm test
+```
+
+Each test creates its own `mkdtemp` directory, so stores never share state, and Blob env vars are
+stubbed out so the suite never touches the network. `eval-codegen.test.ts` goes beyond string
+matching: it loads the generated `*.eval.ts` with fake `defineEval`/`includes` imports and runs
+`test(t)` against a recording harness. That checks the stubs, the `calledTool` counts, and the
+grounded-fact checks actually execute.
+

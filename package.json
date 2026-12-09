@@ -1,0 +1,16 @@
+{
+  "name": "eve-time-travel-monorepo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.9.0",
+  "engines": {
+    "node": "26.x"
+  },
+  "scripts": {
+    "dev": "pnpm --filter eve-time-travel build && pnpm --filter showcase dev",
+    "build": "pnpm --filter eve-time-travel build && pnpm --filter showcase build:eve && pnpm --filter showcase build",
+    "typecheck": "pnpm --filter eve-time-travel build && pnpm --filter eve-time-travel typecheck && pnpm --filter showcase typecheck",
+    "test": "pnpm --filter eve-time-travel test",
+    "eval": "pnpm --filter showcase eval"
+  }
+}
