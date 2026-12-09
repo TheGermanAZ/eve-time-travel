@@ -1,6 +1,6 @@
 "use client";
 
-import type { ForkResponse, TraceDetailResponse, TraceRecord, TraceStorageMode } from "eve-time-travel/contracts";
+import type { ForkResponse, TraceRecord, TraceStorageMode } from "eve-time-travel/contracts";
 import {
   Bug,
   Cloud,
@@ -13,10 +13,12 @@ import {
   HardDrive,
   RefreshCw,
   RotateCcwClock,
+  Sparkles,
   Workflow,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { errorMessage, getTraceDetail } from "../_lib/api";
+import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
+import { useEffect, useMemo, useState } from "react";
+import { errorMessage } from "../_lib/api";
 import {
   DEBUGGER_SUBAGENT,
   STATUS_STYLES,
@@ -28,12 +30,27 @@ import {
   shortId,
   totalTokens,
 } from "../_lib/format";
-import { DiffViewer } from "./diff-viewer";
+import { buildTraceReportSpec } from "../_lib/gen-ui";
+import { useDiffQuery, useTraceDetailQuery } from "../_lib/queries";
+import { type DiffPair, DiffViewer } from "./diff-viewer";
 import { EvalModal } from "./eval-modal";
 import { ForkDrawer } from "./fork-drawer";
+import { GenUiRenderer } from "./gen-ui-renderer";
 import { TokenCurve } from "./token-curve";
 import { Badge, Button, ErrorNote, SectionHeader, Spinner, Stat } from "./ui";
 import { Waterfall } from "./waterfall";
+
+type InspectorTab = "waterfall" | "diff" | "report";
+
+const TAB_CLASS =
+  "relative z-10 inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 font-mono text-[11px] text-ink-faint outline-none transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/70 data-selected:text-ink";
+
+/** The diff to show when the user hasn't picked one: a fork against its parent, or a trace against its newest fork. */
+function defaultPairFor(trace: TraceRecord, forks: readonly TraceRecord[]): DiffPair | null {
+  if (trace.fork) return { base: trace.fork.parentSessionId, fork: trace.sessionId };
+  const newest = [...forks].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+  return newest ? { base: trace.sessionId, fork: newest.sessionId } : null;
+}
 
 export function Inspector({
   traces,
@@ -51,59 +68,52 @@ export function Inspector({
   readonly storage: TraceStorageMode | null;
   readonly loading: boolean;
   readonly error: string | null;
-  readonly onRefresh: () => Promise<void>;
+  readonly onRefresh: () => void;
   readonly selectedId: string | null;
   readonly onSelect: (sessionId: string) => void;
   readonly liveSessionId: string | undefined;
   readonly onAskDebugger: (trace: TraceRecord) => Promise<void>;
   readonly askDisabled: boolean;
 }) {
-  const [detail, setDetail] = useState<TraceDetailResponse | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const detailQuery = useTraceDetailQuery(selectedId);
+  const [tab, setTab] = useState<InspectorTab>("waterfall");
   const [selectedStep, setSelectedStep] = useState<number | null>(null);
   const [forkStep, setForkStep] = useState<number | null>(null);
-  const [diffPair, setDiffPair] = useState<{ base: string; fork: string } | null>(null);
+  const [pickedPair, setPickedPair] = useState<DiffPair | null>(null);
   const [evalSession, setEvalSession] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-
-  // The list's copy of the selected trace changes whenever it's re-saved; use its updatedAt to refetch.
-  const listed = traces.find((trace) => trace.sessionId === selectedId);
-  const listedVersion = listed?.updatedAt;
-
-  const loadDetail = useCallback(async (sessionId: string, signal?: AbortSignal) => {
-    setDetailLoading(true);
-    setDetailError(null);
-    try {
-      const response = await getTraceDetail(sessionId, signal);
-      if (!signal?.aborted) setDetail(response);
-    } catch (err) {
-      if (!signal?.aborted) setDetailError(errorMessage(err));
-    } finally {
-      if (!signal?.aborted) setDetailLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!selectedId) {
-      setDetail(null);
-      return;
-    }
-    const controller = new AbortController();
-    void loadDetail(selectedId, controller.signal);
-    return () => controller.abort();
-  }, [selectedId, listedVersion, loadDetail]);
 
   useEffect(() => {
     setSelectedStep(null);
     setNotice(null);
   }, [selectedId]);
 
+  const detail = detailQuery.data;
   const trace = detail && detail.trace.sessionId === selectedId ? detail.trace : null;
-  const forks = detail && detail.trace.sessionId === selectedId ? detail.forks : [];
+  const forks = useMemo(() => (detail && detail.trace.sessionId === selectedId ? detail.forks : []), [detail, selectedId]);
+  const detailError = detailQuery.error ? errorMessage(detailQuery.error) : null;
 
-  async function handleForked(response: ForkResponse) {
+  const pair = useMemo(() => {
+    if (!trace) return null;
+    if (pickedPair && (pickedPair.base === trace.sessionId || pickedPair.fork === trace.sessionId)) return pickedPair;
+    return defaultPairFor(trace, forks);
+  }, [trace, forks, pickedPair]);
+
+  // Shares the Diff tab's cache entry, so the report and the diff never fetch twice.
+  const diffQuery = useDiffQuery(pair?.base ?? null, pair?.fork ?? null);
+  const pairDiff =
+    diffQuery.data && pair && diffQuery.data.baseSessionId === pair.base && diffQuery.data.forkSessionId === pair.fork
+      ? diffQuery.data
+      : null;
+  const reportSpec = useMemo(() => (trace ? buildTraceReportSpec(trace, pairDiff) : null), [trace, pairDiff]);
+
+  function showDiff(next: DiffPair) {
+    setPickedPair(next);
+    setTab("diff");
+  }
+
+  function handleForked(response: ForkResponse) {
     if (!trace) return;
     setForkStep(null);
     setNotice(
@@ -111,8 +121,7 @@ export function Inspector({
         ? `Live fork ${shortId(response.forkedTrace.sessionId)} started${response.liveDeliveryId ? ` · delivery ${shortId(response.liveDeliveryId)}` : ""}.`
         : `Counterfactual fork ${shortId(response.forkedTrace.sessionId)} created.`,
     );
-    setDiffPair({ base: trace.sessionId, fork: response.forkedTrace.sessionId });
-    await Promise.all([onRefresh(), loadDetail(trace.sessionId)]);
+    showDiff({ base: trace.sessionId, fork: response.forkedTrace.sessionId });
   }
 
   async function ask() {
@@ -143,7 +152,7 @@ export function Inspector({
               aria-label="Refresh traces"
               loading={loading}
               icon={<RefreshCw className="size-3.5" />}
-              onClick={() => void onRefresh()}
+              onClick={onRefresh}
             >
               Refresh
             </Button>
@@ -158,7 +167,7 @@ export function Inspector({
         liveSessionId={liveSessionId}
         loading={loading}
         error={error}
-        onRetry={() => void onRefresh()}
+        onRetry={onRefresh}
       />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -166,7 +175,7 @@ export function Inspector({
           <EmptyInspector />
         ) : detailError && !trace ? (
           <div className="p-4">
-            <ErrorNote message={detailError} onRetry={() => void loadDetail(selectedId)} />
+            <ErrorNote message={detailError} onRetry={() => void detailQuery.refetch()} />
           </div>
         ) : !trace ? (
           <div className="flex items-center justify-center gap-2 py-20 font-mono text-xs text-ink-faint">
@@ -176,18 +185,18 @@ export function Inspector({
           <div className="space-y-5 p-4">
             <TraceHeader
               trace={trace}
-              refreshing={detailLoading}
+              refreshing={detailQuery.isFetching}
               asking={asking}
               askDisabled={askDisabled}
               onAsk={() => void ask()}
               onExport={() => setEvalSession(trace.sessionId)}
               onDiffParent={
-                trace.fork ? () => setDiffPair({ base: trace.fork!.parentSessionId, fork: trace.sessionId }) : undefined
+                trace.fork ? () => showDiff({ base: trace.fork!.parentSessionId, fork: trace.sessionId }) : undefined
               }
               onOpenParent={trace.fork ? () => onSelect(trace.fork!.parentSessionId) : undefined}
             />
             {notice ? (
-              <div className="flex items-center justify-between rounded-md border border-accent/30 bg-accent-soft px-3 py-1.5 font-mono text-[11px] text-sky-200">
+              <div className="flex items-center justify-between rounded-md border border-brand/30 bg-brand-soft px-3 py-1.5 font-mono text-[11px] text-sky-200">
                 <span>{notice}</span>
                 <button type="button" onClick={() => setNotice(null)} className="text-ink-faint hover:text-ink">
                   dismiss
@@ -195,59 +204,94 @@ export function Inspector({
               </div>
             ) : null}
 
-            <Panel title="Context token curve" icon={<Gauge className="size-3.5" />}>
-              <TokenCurve trace={trace} selectedStep={selectedStep} onSelectStep={setSelectedStep} />
-            </Panel>
+            <Tabs value={tab} onValueChange={(next) => setTab((next ?? "waterfall") as InspectorTab)} className="space-y-4">
+              <TabsList aria-label="Inspector views" className="relative flex w-fit gap-0.5 rounded-lg border border-hairline bg-surface p-0.5">
+                <TabsIndicator
+                  className="absolute top-(--active-tab-top) left-(--active-tab-left) h-(--active-tab-height) w-(--active-tab-width) rounded-md bg-raised transition-[left,width] duration-200 ease-out motion-reduce:transition-none"
+                />
+                <TabsTab value="waterfall" className={TAB_CLASS}>
+                  <Workflow className="size-3.5" /> Waterfall
+                </TabsTab>
+                <TabsTab value="diff" className={TAB_CLASS}>
+                  <GitCompareArrows className="size-3.5" /> Diff
+                  {pair ? <span className="size-1.5 rounded-full bg-violet-400" aria-hidden /> : null}
+                </TabsTab>
+                <TabsTab value="report" className={TAB_CLASS}>
+                  <Sparkles className="size-3.5" /> Generative Report
+                </TabsTab>
+              </TabsList>
 
-            <Panel title="Step waterfall" icon={<Workflow className="size-3.5" />}>
-              <Waterfall trace={trace} selectedStep={selectedStep} onSelectStep={setSelectedStep} onFork={setForkStep} />
-            </Panel>
+              <TabsPanel value="waterfall" className="space-y-5 outline-none">
+                <Panel title="Context token curve" icon={<Gauge className="size-3.5" />}>
+                  <TokenCurve trace={trace} selectedStep={selectedStep} onSelectStep={setSelectedStep} />
+                </Panel>
 
-            <Panel
-              title="Counterfactual forks"
-              icon={<GitBranch className="size-3.5" />}
-              meta={`${forks.length} branch${forks.length === 1 ? "" : "es"}`}
-            >
-              {forks.length === 0 ? (
-                <p className="font-mono text-[11px] text-ink-faint">
-                  No forks yet. Select a step and choose <span className="text-ink-muted">Fork from Step N</span> to branch
-                  this trajectory.
-                </p>
-              ) : (
-                <ul className="divide-y divide-hairline overflow-hidden rounded-md border border-hairline">
-                  {forks.map((fork) => (
-                    <li key={fork.sessionId} className="flex items-center gap-3 px-3 py-2">
-                      <span className={cx("size-1.5 shrink-0 rounded-full", STATUS_STYLES[fork.status].dot)} />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs text-ink">{fork.title}</div>
-                        <div className="truncate font-mono text-[10px] text-ink-faint">
-                          @ step {fork.fork?.branchStepIndex ?? "?"}
-                          {fork.fork?.modelOverride ? ` · ${fork.fork.modelOverride}` : ""}
-                          {fork.fork?.overrideToolName ? ` · override ${fork.fork.overrideToolName}` : ""}
-                          {fork.fork?.injectedSteering ? " · steered" : ""} · {formatTokens(totalTokens(fork))} tok
-                        </div>
-                      </div>
-                      <Button
-                        size="sm"
-                        icon={<GitCompareArrows className="size-3.5" />}
-                        onClick={() => setDiffPair({ base: trace.sessionId, fork: fork.sessionId })}
-                      >
-                        Diff
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => onSelect(fork.sessionId)}>
-                        Open
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Panel>
+                <Panel title="Step waterfall" icon={<Workflow className="size-3.5" />}>
+                  <Waterfall trace={trace} selectedStep={selectedStep} onSelectStep={setSelectedStep} onFork={setForkStep} />
+                </Panel>
+
+                <Panel
+                  title="Counterfactual forks"
+                  icon={<GitBranch className="size-3.5" />}
+                  meta={`${forks.length} branch${forks.length === 1 ? "" : "es"}`}
+                >
+                  {forks.length === 0 ? (
+                    <p className="font-mono text-[11px] text-ink-faint">
+                      No forks yet. Select a step and choose <span className="text-ink-muted">Fork from Step N</span> to
+                      branch this trajectory.
+                    </p>
+                  ) : (
+                    <ul className="divide-y divide-hairline overflow-hidden rounded-md border border-hairline">
+                      {forks.map((fork) => (
+                        <li key={fork.sessionId} className="flex items-center gap-3 px-3 py-2">
+                          <span className={cx("size-1.5 shrink-0 rounded-full", STATUS_STYLES[fork.status].dot)} />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs text-ink">{fork.title}</div>
+                            <div className="truncate font-mono text-[10px] text-ink-faint">
+                              @ step {fork.fork?.branchStepIndex ?? "?"}
+                              {fork.fork?.modelOverride ? ` · ${fork.fork.modelOverride}` : ""}
+                              {fork.fork?.overrideToolName ? ` · override ${fork.fork.overrideToolName}` : ""}
+                              {fork.fork?.injectedSteering ? " · steered" : ""} · {formatTokens(totalTokens(fork))} tok
+                            </div>
+                          </div>
+                          <Button
+                            size="sm"
+                            icon={<GitCompareArrows className="size-3.5" />}
+                            onClick={() => showDiff({ base: trace.sessionId, fork: fork.sessionId })}
+                          >
+                            Diff
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => onSelect(fork.sessionId)}>
+                            Open
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Panel>
+              </TabsPanel>
+
+              <TabsPanel value="diff" className="outline-none">
+                <Panel title="Trajectory diff" icon={<GitCompareArrows className="size-3.5" />}>
+                  <DiffViewer pair={pair} />
+                </Panel>
+              </TabsPanel>
+
+              <TabsPanel value="report" className="outline-none">
+                <Panel
+                  title="Generative report"
+                  icon={<Sparkles className="size-3.5" />}
+                  meta={pairDiff ? `with diff vs ${shortId(pair?.fork === trace.sessionId ? pair.base : (pair?.fork ?? ""))}` : "json-render · shadcn"}
+                >
+                  {reportSpec ? <GenUiRenderer spec={reportSpec} /> : null}
+                </Panel>
+              </TabsPanel>
+            </Tabs>
           </div>
         )}
       </div>
 
       {trace ? <ForkDrawer trace={trace} step={forkStep} onClose={() => setForkStep(null)} onForked={handleForked} /> : null}
-      <DiffViewer pair={diffPair} onClose={() => setDiffPair(null)} />
       <EvalModal sessionId={evalSession} onClose={() => setEvalSession(null)} />
     </section>
   );
@@ -256,7 +300,7 @@ export function Inspector({
 function StorageBadge({ storage }: { readonly storage: TraceStorageMode | null }) {
   if (!storage) return null;
   return storage === "vercel-blob" ? (
-    <Badge className="border-accent/40 text-sky-300" title="Traces persisted to Vercel Blob">
+    <Badge className="border-brand/40 text-sky-300" title="Traces persisted to Vercel Blob">
       <Cloud className="size-3" /> vercel blob
     </Badge>
   ) : (
@@ -316,7 +360,7 @@ function SessionSelector({
                 onClick={() => onSelect(trace.sessionId)}
                 className={cx(
                   "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-l-2 px-4 py-2 text-left transition-colors",
-                  selected ? "border-l-accent bg-accent-soft" : "border-l-transparent hover:bg-surface",
+                  selected ? "border-l-brand bg-brand-soft" : "border-l-transparent hover:bg-surface",
                 )}
               >
                 <div className="min-w-0">

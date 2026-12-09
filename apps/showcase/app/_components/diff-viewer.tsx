@@ -1,12 +1,18 @@
 "use client";
 
-import type { StepDiffEntry, TrajectoryDiff } from "eve-time-travel/contracts";
+import type { StepDiffEntry } from "eve-time-travel/contracts";
 import { GitCompareArrows } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { diffTraces, errorMessage } from "../_lib/api";
+import { useMemo, useState } from "react";
+import { errorMessage } from "../_lib/api";
 import { STATUS_STYLES, cx, formatDuration, formatSigned, shortId } from "../_lib/format";
+import { useDiffQuery } from "../_lib/queries";
 import { wordDiff } from "../_lib/text-diff";
-import { Badge, ErrorNote, Modal, Spinner, Stat } from "./ui";
+import { Badge, ErrorNote, Spinner, Stat } from "./ui";
+
+export interface DiffPair {
+  readonly base: string;
+  readonly fork: string;
+}
 
 const ROW_TONE: Record<StepDiffEntry["status"], string> = {
   identical: "border-l-transparent",
@@ -22,42 +28,15 @@ const STATUS_BADGE: Record<StepDiffEntry["status"], string> = {
   removed: "border-rose-400/40 text-rose-300",
 };
 
-export function DiffViewer({
-  pair,
-  onClose,
-}: {
-  readonly pair: { readonly base: string; readonly fork: string } | null;
-  readonly onClose: () => void;
-}) {
-  const [diff, setDiff] = useState<TrajectoryDiff | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+/** The trajectory diff between a trace and one of its forks, for the inspector's Diff tab. */
+export function DiffViewer({ pair }: { readonly pair: DiffPair | null }) {
   const [hideIdentical, setHideIdentical] = useState(false);
-
-  const load = useCallback(
-    (signal?: AbortSignal) => {
-      if (!pair) return;
-      setLoading(true);
-      setError(null);
-      diffTraces(pair.base, pair.fork, signal)
-        .then((result) => setDiff(result))
-        .catch((err: unknown) => {
-          if (!signal?.aborted) setError(errorMessage(err));
-        })
-        .finally(() => {
-          if (!signal?.aborted) setLoading(false);
-        });
-    },
-    [pair],
-  );
-
-  useEffect(() => {
-    setDiff(null);
-    if (!pair) return;
-    const controller = new AbortController();
-    load(controller.signal);
-    return () => controller.abort();
-  }, [pair, load]);
+  const diffQuery = useDiffQuery(pair?.base ?? null, pair?.fork ?? null);
+  // keepPreviousData can hand back the previous pair's diff while the new one loads; only show a match.
+  const diff =
+    diffQuery.data && pair && diffQuery.data.baseSessionId === pair.base && diffQuery.data.forkSessionId === pair.fork
+      ? diffQuery.data
+      : null;
 
   const steps = useMemo(
     () => (diff ? diff.steps.filter((step) => !hideIdentical || step.status !== "identical") : []),
@@ -68,22 +47,37 @@ export function DiffViewer({
     [diff],
   );
 
+  if (!pair) {
+    return (
+      <div className="flex flex-col items-center justify-center px-8 py-14 text-center">
+        <GitCompareArrows className="mb-3 size-6 text-ink-muted" />
+        <p className="text-sm font-medium">No fork selected</p>
+        <p className="mt-1 max-w-sm text-xs leading-relaxed text-ink-faint">
+          Fork a step from the Waterfall tab, or choose <span className="text-ink-muted">Diff</span> on an existing
+          branch, to compare the trajectories here.
+        </p>
+      </div>
+    );
+  }
+
   return (
-    <Modal
-      open={pair !== null}
-      onClose={onClose}
-      width="max-w-5xl"
-      icon={<GitCompareArrows className="size-4" />}
-      title="Trajectory diff"
-      subtitle={pair ? `${pair.base}  →  ${pair.fork}` : undefined}
-    >
-      <div className="space-y-4 p-5">
-        {loading && !diff ? (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2 truncate font-mono text-[11px] text-ink-faint">
+        <GitCompareArrows className="size-3.5 shrink-0" />
+        <span className="truncate">
+          {pair.base} → {pair.fork}
+        </span>
+        {diffQuery.isFetching && diff ? <Spinner className="size-3" /> : null}
+      </div>
+      <div className="space-y-4">
+        {diffQuery.isFetching && !diff ? (
           <div className="flex items-center justify-center gap-2 py-16 font-mono text-xs text-ink-faint">
             <Spinner /> Diffing trajectories…
           </div>
         ) : null}
-        {error ? <ErrorNote message={error} onRetry={() => load()} /> : null}
+        {diffQuery.error ? (
+          <ErrorNote message={errorMessage(diffQuery.error)} onRetry={() => void diffQuery.refetch()} />
+        ) : null}
 
         {diff ? (
           <>
@@ -130,7 +124,7 @@ export function DiffViewer({
                     type="checkbox"
                     checked={hideIdentical}
                     onChange={(event) => setHideIdentical(event.target.checked)}
-                    className="accent-[#0070f3]"
+                    className="accent-brand"
                   />
                   only changes
                 </label>
@@ -148,7 +142,7 @@ export function DiffViewer({
                         <span className="text-ink-faint">step {step.stepIndex}</span>
                         <Badge className={STATUS_BADGE[step.status]}>{step.status}</Badge>
                         {step.stepIndex === diff.firstDivergentStep ? (
-                          <Badge className="border-accent/50 text-sky-300">branch point</Badge>
+                          <Badge className="border-brand/50 text-sky-300">branch point</Badge>
                         ) : null}
                         <span className="text-ink-muted">{step.summary}</span>
                         <span className="tabular ml-auto text-ink-faint">
@@ -193,7 +187,7 @@ export function DiffViewer({
           </>
         ) : null}
       </div>
-    </Modal>
+    </div>
   );
 }
 

@@ -2,11 +2,13 @@
 
 import { activeTurn } from "eve/events";
 import { useEveAgent } from "eve/react";
-import type { TraceRecord, TraceStorageMode } from "eve-time-travel/contracts";
+import { createAgent, registerTools } from "@ui-sdk/react/agent";
+import type { TraceRecord } from "eve-time-travel/contracts";
 import { Cpu } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorMessage, listTraces } from "../_lib/api";
+import { errorMessage } from "../_lib/api";
 import { DEBUGGER_SUBAGENT } from "../_lib/format";
+import { useInvalidateTraces, useTracesQuery } from "../_lib/queries";
 import { AgentPane } from "./agent-pane";
 import { Inspector } from "./inspector";
 import { Badge } from "./ui";
@@ -30,12 +32,32 @@ function replaceQuery(update: Record<string, string | undefined>) {
 // The extension persists a trace when a turn settles; give the write a moment before re-reading.
 const SETTLE_REFRESH_DELAYS_MS = [250, 1500, 4000] as const;
 
+type UiAgent = ReturnType<typeof createAgent>;
+let uiAgent: UiAgent | undefined;
+
+/**
+ * One ui-sdk agent bridge per page (it has no destroy, so StrictMode's double effects must not
+ * create two). A step on a control marked `data-agent-confirm`, like the fork drawer's
+ * "Execute live" switch, always waits for the person.
+ */
+function getUiAgent(): UiAgent {
+  uiAgent ??= createAgent({ allow: (step) => !step.confirm });
+  return uiAgent;
+}
+
+/** Lets a browser agent (WebMCP) read and drive the inspector's ui-sdk components while the workbench is mounted. */
+function useUiAgentBridge() {
+  useEffect(() => registerTools(getUiAgent(), { allow: (step) => !step.confirm }), []);
+}
+
 function ensureDemoVisitorCookie() {
   if (typeof document === "undefined") return;
   if (/(?:^|;\s*)eve_tt_demo=[A-Za-z0-9_-]{8,64}(?:;|$)/.test(document.cookie)) return;
   const id = `visitor_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
   document.cookie = `eve_tt_demo=${id}; Path=/; Max-Age=2592000; SameSite=Lax`;
 }
+
+const EMPTY_TRACES: readonly TraceRecord[] = [];
 
 export function Workbench({
   initialSessionId,
@@ -45,52 +67,33 @@ export function Workbench({
   readonly initialTraceId?: string;
 }) {
   ensureDemoVisitorCookie();
-  const [traces, setTraces] = useState<readonly TraceRecord[]>([]);
-  const [storage, setStorage] = useState<TraceStorageMode | null>(null);
-  const [tracesLoading, setTracesLoading] = useState(true);
-  const [tracesError, setTracesError] = useState<string | null>(null);
+  useUiAgentBridge();
+  const tracesQuery = useTracesQuery();
+  const invalidateTraces = useInvalidateTraces();
+  const traces: readonly TraceRecord[] = tracesQuery.data?.traces ?? EMPTY_TRACES;
+  const storage = tracesQuery.data?.storage ?? null;
+  const tracesError = tracesQuery.error ? errorMessage(tracesQuery.error) : null;
   const [selectedId, setSelectedId] = useState<string | null>(initialTraceId ?? null);
   const userPicked = useRef(initialTraceId !== undefined);
   const timers = useRef<number[]>([]);
-  const inflight = useRef<AbortController | null>(null);
 
-  const refreshTraces = useCallback(async () => {
-    inflight.current?.abort();
-    const controller = new AbortController();
-    inflight.current = controller;
-    setTracesLoading(true);
-    try {
-      const response = await listTraces(controller.signal);
-      if (controller.signal.aborted) return;
-      const sorted = [...response.traces].sort(
-        (a, b) => Number(a.isSample ?? false) - Number(b.isSample ?? false) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
-      );
-      setTraces(sorted);
-      setStorage(response.storage);
-      setTracesError(null);
-    } catch (error) {
-      if (!controller.signal.aborted) setTracesError(errorMessage(error));
-    } finally {
-      if (inflight.current === controller) {
-        setTracesLoading(false);
-        inflight.current = null;
-      }
-    }
-  }, []);
+  const refreshTraces = useCallback(() => {
+    void tracesQuery.refetch();
+  }, [tracesQuery.refetch]);
 
+  // A settled turn rewrites the live trace (and any diff or eval built from it): mark every time-travel query stale.
   const scheduleSettledRefresh = useCallback(() => {
     for (const id of timers.current) window.clearTimeout(id);
-    timers.current = SETTLE_REFRESH_DELAYS_MS.map((delay) => window.setTimeout(() => void refreshTraces(), delay));
-  }, [refreshTraces]);
+    timers.current = SETTLE_REFRESH_DELAYS_MS.map((delay) => window.setTimeout(() => void invalidateTraces(), delay));
+  }, [invalidateTraces]);
 
   useEffect(() => {
-    void refreshTraces();
-    const pending = timers.current;
+    const pending = timers;
     return () => {
-      for (const id of pending) window.clearTimeout(id);
-      inflight.current?.abort();
+      // Read at unmount: each settle replaces the array with that turn's timers.
+      for (const id of pending.current) window.clearTimeout(id);
     };
-  }, [refreshTraces]);
+  }, []);
 
   const agent = useEveAgent({
     initialSession: initialSessionId ? { sessionId: initialSessionId, streamIndex: 0 } : undefined,
@@ -181,13 +184,17 @@ export function Workbench({
 
       <main className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(360px,5fr)_7fr]">
         <div className="min-h-[70vh] border-b border-hairline lg:min-h-0 lg:border-r lg:border-b-0">
-          <AgentPane agent={agent} onNewSession={startNewSession} />
+          <AgentPane
+            agent={agent}
+            onNewSession={startNewSession}
+            onInspectTurn={liveSessionId ? () => selectTrace(liveSessionId) : undefined}
+          />
         </div>
         <div className="min-h-[80vh] lg:min-h-0">
           <Inspector
             traces={traces}
             storage={storage}
-            loading={tracesLoading}
+            loading={tracesQuery.isFetching}
             error={tracesError}
             onRefresh={refreshTraces}
             selectedId={selectedId}

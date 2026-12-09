@@ -52,6 +52,10 @@ eve deploy --non-interactive --yes [--project <name-or-id>]
 
 A setup may report `eve link` as a prerequisite; run it, then retry the continuation. When a completed setup event has `deploymentRequired: true`, run the `next` command it reports.
 
+## Use @ui-sdk/react
+
+Before using `@ui-sdk/react`, read `node_modules/@ui-sdk/react/docs/llms.txt`, the relevant `docs/components/*.md` pages, and `docs/agents.md`. Do not guess component props or hook signatures from memory.
+
 ## Validate the change
 
 Run the validation the task requests. When it does not establish the behavior you changed, run the narrowest relevant check.

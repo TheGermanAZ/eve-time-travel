@@ -131,6 +131,27 @@ Two v4 details that shaped the code:
 | **Code Mode** | The `workflow` tool runs one JavaScript program in a QuickJS VM that calls tools in memory. Traces record `bytesSavedInVm` per call, and the token curve marks how much context Code Mode kept out of the window. |
 | **`eve eval`** | Exported `*.eval.ts` files drop into `apps/showcase/evals/` and run with `pnpm eval`. They're deterministic because every tool is stubbed with its recorded outcomes. |
 
+## Frontend stack
+
+The showcase (`apps/showcase`) is a Next.js 16 app on top of the eve agent. It has the live agent
+chat and the Time-Travel Inspector.
+
+| Concern | Implementation |
+| --- | --- |
+| Data fetching | TanStack Query (`apps/showcase/app/_lib/queries.ts`) backed by Effect `FetchHttpClient`. Responses are decoded with Effect `Schema`. |
+| Components | 13 `shadcn/ui` primitives and 10 AI Elements: `Conversation`, `Message`, `Reasoning`, `Tool`, `Confirmation`, `Suggestions`, `Checkpoint`, `Context`, `CodeBlock`, `Shimmer`. |
+| Markdown | `Streamdown` with `@streamdown/code` and `@streamdown/mermaid`. |
+| UI SDK | `@ui-sdk/react` `Drawer`, `Switch`, `Dialog`, `Tabs`, and `Waterfall`, plus the WebMCP `agent` bridge. |
+| Generative UI | `@json-render/shadcn` renders the live Trace & Diff Briefing. Inline ```` ```json-render ```` fences in replies render the same way. Specs are validated with Effect `Schema`; the source has zero `zod` imports. |
+| Analytics | `@vercel/analytics` events `scenario_run`, `trace_forked`, and `eval_exported`, plus `@vercel/speed-insights`. |
+
+**Test totals:** 113 Vitest tests, made up of 88 extension tests in `packages/eve-time-travel` and
+25 showcase frontend tests in `apps/showcase`.
+
+**Podman hosts:** if Podman lacks `policy.json`, prefix local `eve` commands with
+`EVE_DOCKER_PATH=/nonexistent/docker`, for example `EVE_DOCKER_PATH=/nonexistent/docker pnpm --filter showcase exec eve info`
+(also for `eve build` and `eve eval`).
+
 ## Repository layout
 
 ```text
@@ -153,7 +174,7 @@ Two v4 details that shaped the code:
 
 ## Local quickstart
 
-Requirements: Node 26, pnpm 12.
+Requirements: Node 26, pnpm 12.9.0.
 
 ```bash
 pnpm install

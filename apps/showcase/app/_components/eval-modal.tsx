@@ -1,65 +1,29 @@
 "use client";
 
-import type { ExportEvalResponse } from "eve-time-travel/contracts";
-import { Check, Copy, Download, FileCode } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { errorMessage, exportEval } from "../_lib/api";
-import { highlightTs } from "../_lib/highlight";
-import { Badge, Button, ErrorNote, Modal, Spinner } from "./ui";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@ui-sdk/react/dialog";
+import { track } from "@vercel/analytics";
+import { Download, FileCode, X } from "lucide-react";
+import { useState } from "react";
+import { CodeBlock, CodeBlockCopyButton } from "@/components/ai-elements/code-block";
+import { errorMessage } from "../_lib/api";
+import { useExportEvalQuery } from "../_lib/queries";
+import { Badge, Button, ErrorNote, Spinner } from "./ui";
 
 export function EvalModal({ sessionId, onClose }: { readonly sessionId: string | null; readonly onClose: () => void }) {
-  const [result, setResult] = useState<ExportEvalResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
+  // Keep the last session's eval on screen while the dialog animates out.
+  const [shownSession, setShownSession] = useState(sessionId);
+  if (sessionId !== null && sessionId !== shownSession) setShownSession(sessionId);
 
-  const load = useCallback(
-    (signal?: AbortSignal) => {
-      if (!sessionId) return;
-      setLoading(true);
-      setError(null);
-      exportEval(sessionId, signal)
-        .then(setResult)
-        .catch((err: unknown) => {
-          if (!signal?.aborted) setError(errorMessage(err));
-        })
-        .finally(() => {
-          if (!signal?.aborted) setLoading(false);
-        });
-    },
-    [sessionId],
-  );
-
-  useEffect(() => {
-    setResult(null);
-    setCopied(false);
-    if (!sessionId) return;
-    const controller = new AbortController();
-    load(controller.signal);
-    return () => controller.abort();
-  }, [sessionId, load]);
-
-  const tokens = useMemo(() => (result ? highlightTs(result.code) : []), [result]);
-  const lineCount = useMemo(() => (result ? result.code.split("\n").length : 0), [result]);
-
-  async function copy() {
-    if (!result) return;
-    try {
-      await navigator.clipboard.writeText(result.code);
-    } catch {
-      // Clipboard API unavailable (insecure context): fall back to a hidden textarea.
-      const area = document.createElement("textarea");
-      area.value = result.code;
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.append(area);
-      area.select();
-      document.execCommand("copy");
-      area.remove();
-    }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
-  }
+  const evalQuery = useExportEvalQuery(sessionId);
+  const result = evalQuery.data && evalQuery.data.sessionId === shownSession ? evalQuery.data : null;
+  const lineCount = result ? result.code.split("\n").length : 0;
 
   function download() {
     if (!result) return;
@@ -72,68 +36,77 @@ export function EvalModal({ sessionId, onClose }: { readonly sessionId: string |
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+    track("eval_exported", { action: "download", stubs: result.stubCount });
   }
 
   return (
-    <Modal
+    <Dialog
       open={sessionId !== null}
-      onClose={onClose}
-      width="max-w-4xl"
-      icon={<FileCode className="size-4" />}
-      title="Generate eve eval"
-      subtitle={result ? `evals/${result.filename}` : sessionId ?? undefined}
-      footer={
-        <div className="flex items-center justify-between gap-3">
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogBackdrop className="bg-black/70 backdrop-blur-[2px] transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0" />
+      <DialogContent
+        initialFocus="content"
+        className="m-auto flex max-h-[88vh] w-[min(56rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-hairline-strong bg-surface text-ink shadow-2xl shadow-black outline-none transition-[opacity,translate,scale] duration-200 data-starting-style:translate-y-2 data-starting-style:scale-[0.985] data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none"
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-hairline px-5 py-3.5">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <FileCode className="mt-0.5 size-4 text-ink-muted" />
+            <div className="min-w-0">
+              <DialogTitle className="text-sm font-semibold tracking-tight">Generate eve eval</DialogTitle>
+              <DialogDescription className="mt-0.5 truncate font-mono text-[11px] text-ink-faint">
+                {result ? `evals/${result.filename}` : (shownSession ?? "")}
+              </DialogDescription>
+            </div>
+          </div>
+          <DialogClose
+            aria-label="Close"
+            className="rounded p-1 text-ink-faint transition-colors hover:bg-raised hover:text-ink"
+          >
+            <X className="size-4" />
+          </DialogClose>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-auto p-5">
+          {evalQuery.isPending && sessionId !== null ? (
+            <div className="flex items-center justify-center gap-2 py-16 font-mono text-xs text-ink-faint">
+              <Spinner /> Generating eval from trace…
+            </div>
+          ) : null}
+          {evalQuery.error ? (
+            <ErrorNote message={errorMessage(evalQuery.error)} onRetry={() => void evalQuery.refetch()} />
+          ) : null}
+          {result ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge className="border-brand/40 text-sky-300">{result.filename}</Badge>
+                <Badge>{lineCount} lines</Badge>
+                <Badge className="border-emerald-500/40 text-emerald-300">
+                  {result.stubCount} tool stub{result.stubCount === 1 ? "" : "s"}
+                </Badge>
+                {evalQuery.isFetching ? <Spinner /> : null}
+              </div>
+              <CodeBlock code={result.code} language="typescript" showLineNumbers className="max-h-[56vh] bg-canvas">
+                <CodeBlockCopyButton
+                  onCopy={() => track("eval_exported", { action: "copy", stubs: result.stubCount })}
+                  className="bg-surface/80 backdrop-blur"
+                />
+              </CodeBlock>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex items-center justify-between gap-3 border-t border-hairline bg-canvas/60 px-5 py-3">
           <span className="font-mono text-[10px] text-ink-faint">
             Drop into <span className="text-ink-muted">evals/</span> and run <span className="text-ink-muted">eve eval</span>
           </span>
-          <div className="flex gap-2">
-            <Button
-              disabled={!result}
-              icon={copied ? <Check className="size-3.5 text-emerald-300" /> : <Copy className="size-3.5" />}
-              onClick={() => void copy()}
-            >
-              {copied ? "Copied" : "Copy"}
-            </Button>
-            <Button variant="primary" disabled={!result} icon={<Download className="size-3.5" />} onClick={download}>
-              Download .eval.ts
-            </Button>
-          </div>
+          <Button variant="primary" disabled={!result} icon={<Download className="size-3.5" />} onClick={download}>
+            Download .eval.ts
+          </Button>
         </div>
-      }
-    >
-      <div className="p-5">
-        {loading && !result ? (
-          <div className="flex items-center justify-center gap-2 py-16 font-mono text-xs text-ink-faint">
-            <Spinner /> Generating eval from trace…
-          </div>
-        ) : null}
-        {error ? <ErrorNote message={error} onRetry={() => load()} /> : null}
-        {result ? (
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge className="border-accent/40 text-sky-300">{result.filename}</Badge>
-              <Badge>{lineCount} lines</Badge>
-              <Badge className="border-emerald-500/40 text-emerald-300">
-                {result.stubCount} tool stub{result.stubCount === 1 ? "" : "s"}
-              </Badge>
-            </div>
-            <pre className="max-h-[56vh] overflow-auto rounded-md border border-hairline bg-canvas p-4 font-mono text-[12px] leading-[1.6]">
-              <code>
-                {tokens.map((token, index) =>
-                  token.kind === "plain" ? (
-                    token.text
-                  ) : (
-                    <span key={index} className={`tok-${token.kind}`}>
-                      {token.text}
-                    </span>
-                  ),
-                )}
-              </code>
-            </pre>
-          </div>
-        ) : null}
-      </div>
-    </Modal>
+      </DialogContent>
+    </Dialog>
   );
 }
