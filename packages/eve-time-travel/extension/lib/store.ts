@@ -1,7 +1,30 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { TraceRecord, TraceStorageMode } from "./contracts.js";
+import {
+  Cause,
+  Config,
+  ConfigProvider,
+  Console,
+  Context,
+  Effect,
+  Graph,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Redacted,
+  Schedule,
+  Schema,
+} from "effect";
+import { TraceRecordJsonSchema, type TraceRecord, type TraceStorageMode } from "./contracts.js";
+import {
+  BlobStorageError,
+  InvalidSessionIdError,
+  LocalFsStorageError,
+  TraceDecodeError,
+  TraceNotFoundError,
+  type TraceStorageError,
+} from "./errors.js";
 import { buildCounterfactualFork } from "./fork.js";
 import { buildTrace, jsonBytes } from "./trace-builder.js";
 
@@ -152,6 +175,7 @@ const SAMPLE_FORK: TraceRecord = {
 /** Two linked sample traces: a failing parent and the counterfactual fork that fixes it. */
 export const SAMPLE_TRACES: readonly TraceRecord[] = Object.freeze([SAMPLE_PARENT, SAMPLE_FORK]);
 
+
 // ---------------------------------------------------------------------------
 // Redaction
 // ---------------------------------------------------------------------------
@@ -164,10 +188,12 @@ const normalizeKey = (key: string) => key.toLowerCase().replace(/[^a-z0-9]/g, ""
  * Returns a deep copy of `value` with the values of sensitive keys replaced by
  * `[REDACTED]`. Keys match case-insensitively, ignoring `-` and `_`, either
  * exactly or as a suffix: `token` redacts `accessToken` and `x-api-token`.
+ * Effect `Redacted` values are secrets by construction, so they are replaced
+ * wherever they appear, whatever their key.
  */
 export function redactValue(value: unknown, redactKeys: readonly string[]): unknown {
   const keys = redactKeys.map(normalizeKey).filter(Boolean);
-  if (keys.length === 0) return value;
+  if (keys.length === 0) return Redacted.isRedacted(value) ? REDACTED : value;
   const isSensitive = (key: string) => {
     const k = normalizeKey(key);
     return keys.some((r) => k === r || k.endsWith(r));
@@ -175,6 +201,7 @@ export function redactValue(value: unknown, redactKeys: readonly string[]): unkn
   const seen = new WeakSet<object>();
   const walk = (v: unknown, depth: number): unknown => {
     if (v === null || typeof v !== "object") return v;
+    if (Redacted.isRedacted(v)) return REDACTED;
     if (depth > 64 || seen.has(v)) return "[Circular]";
     seen.add(v);
     try {
@@ -210,7 +237,368 @@ function redactTrace(trace: TraceRecord, redactKeys: readonly string[]): TraceRe
 }
 
 // ---------------------------------------------------------------------------
-// Store
+// Fork lineage graph
+// ---------------------------------------------------------------------------
+
+/** A session in the fork graph. `trace` is absent when a fork's parent isn't stored. */
+export interface ForkGraphNode {
+  readonly sessionId: string;
+  readonly trace?: TraceRecord;
+}
+
+/** Parent → fork edge, labeled with where the fork branched. */
+export interface ForkGraphEdge {
+  readonly branchStepIndex: number;
+  readonly createdAt: string;
+}
+
+export interface ForkGraph {
+  readonly graph: Graph.DirectedGraph<ForkGraphNode, ForkGraphEdge>;
+  /** Node index of each session id in `graph`. */
+  readonly nodeOf: ReadonlyMap<string, Graph.NodeIndex>;
+}
+
+/**
+ * Builds the directed fork lineage of `traces`: one node per session and one
+ * edge from each fork's parent to the fork. A parent that isn't among `traces`
+ * still gets a (trace-less) node, so its forks stay reachable.
+ */
+export function buildForkGraph(traces: readonly TraceRecord[]): ForkGraph {
+  const nodeOf = new Map<string, Graph.NodeIndex>();
+  const graph = Graph.directed<ForkGraphNode, ForkGraphEdge>((mutable) => {
+    const ensure = (sessionId: string, trace?: TraceRecord) => {
+      const existing = nodeOf.get(sessionId);
+      if (existing !== undefined) {
+        if (trace) Graph.updateNode(mutable, existing, () => ({ sessionId, trace }));
+        return existing;
+      }
+      const index = Graph.addNode(mutable, trace ? { sessionId, trace } : { sessionId });
+      nodeOf.set(sessionId, index);
+      return index;
+    };
+    for (const trace of traces) ensure(trace.sessionId, trace);
+    for (const trace of traces) {
+      if (!trace.fork) continue;
+      Graph.addEdge(mutable, ensure(trace.fork.parentSessionId), ensure(trace.sessionId), {
+        branchStepIndex: trace.fork.branchStepIndex,
+        createdAt: trace.fork.createdAt,
+      });
+    }
+    return undefined;
+  });
+  return { graph, nodeOf };
+}
+
+/** Stored traces forked directly from `sessionId`, oldest first. */
+export function forksOf(forkGraph: ForkGraph, sessionId: string): TraceRecord[] {
+  const index = forkGraph.nodeOf.get(sessionId);
+  if (index === undefined) return [];
+  const forks: TraceRecord[] = [];
+  for (const child of Graph.successors(forkGraph.graph, index)) {
+    const node = Option.getOrUndefined(Graph.getNode(forkGraph.graph, child));
+    if (node?.trace) forks.push(node.trace);
+  }
+  return forks.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/** Session ids from the lineage root down to `sessionId` (just `[sessionId]` for a root). */
+export function forkLineage(forkGraph: ForkGraph, sessionId: string): string[] {
+  const lineage: string[] = [];
+  const visited = new Set<Graph.NodeIndex>();
+  let index = forkGraph.nodeOf.get(sessionId);
+  while (index !== undefined && !visited.has(index)) {
+    visited.add(index);
+    const node = Option.getOrUndefined(Graph.getNode(forkGraph.graph, index));
+    if (node) lineage.unshift(node.sessionId);
+    index = Graph.predecessors(forkGraph.graph, index)[0];
+  }
+  return lineage.length > 0 ? lineage : [sessionId];
+}
+
+// ---------------------------------------------------------------------------
+// Backends
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_DATA_DIR = ".data/time-travel";
+export const DEFAULT_BLOB_PREFIX = "eve-time-travel/";
+export const DEFAULT_MAX_TRACES = 100;
+export const DEFAULT_REDACT_KEYS = ["apiKey", "token", "secret", "password", "authorization"];
+
+/** Raw storage operations each backend implements; the store adds redaction, sorting, and pruning. */
+export interface TraceBackendApi {
+  readonly mode: TraceStorageMode;
+  /** The trace stored under `key`; `None` when absent or unreadable. */
+  read(key: string): Effect.Effect<Option.Option<TraceRecord>, TraceStorageError>;
+  /** Every readable stored trace. */
+  readonly readAll: Effect.Effect<TraceRecord[], TraceStorageError>;
+  write(key: string, trace: TraceRecord): Effect.Effect<void, TraceStorageError>;
+  /** Keys with their last-write time, for pruning. */
+  readonly entries: Effect.Effect<{ key: string; writtenAt: number }[], TraceStorageError>;
+  remove(keys: readonly string[]): Effect.Effect<void, TraceStorageError>;
+}
+
+export class TraceBackend extends Context.Service<TraceBackend, TraceBackendApi>()(
+  "eve-time-travel/TraceBackend",
+) {}
+
+/**
+ * Reads an env var as an `Option`, treating unset and empty the same.
+ *
+ * Effect's default `ConfigProvider` snapshots `process.env` on the first lookup in the
+ * process and never re-reads it. The store resolves its settings from a fresh snapshot
+ * each time a backend is built, so env changes made before building a store (deploy
+ * hooks, `vi.stubEnv`) are honored the way plain `process.env` reads were.
+ */
+const envOption = <A>(config: Config.Config<A>, isEmpty: (a: A) => boolean) =>
+  Effect.suspend(() =>
+    Config.option(config).pipe(
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: snapshotEnv() })),
+    ),
+  ).pipe(
+    Effect.map(Option.filter((a: A) => !isEmpty(a))),
+    Effect.orElseSucceed(() => Option.none<A>()),
+  );
+
+function snapshotEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+  return env;
+}
+
+const blobToken = envOption(Config.Redacted("BLOB_READ_WRITE_TOKEN"), (t) => Redacted.value(t) === "");
+
+/** Decodes stored JSON text; a bad file is logged and skipped rather than failing a whole listing. */
+const decodeStored = (text: string, source: string): Effect.Effect<Option.Option<TraceRecord>> =>
+  Schema.decodeUnknownEffect(TraceRecordJsonSchema)(text).pipe(
+    Effect.map((trace): TraceRecord => trace),
+    Effect.mapError((error) => new TraceDecodeError({ source, issue: error.message })),
+    Effect.map(Option.some),
+    Effect.catchTag("TraceDecodeError", (error) =>
+      Console.warn(`[eve-time-travel] skipping unreadable trace ${source}`, error).pipe(Effect.as(Option.none())),
+    ),
+  );
+
+// --- Local JSON files --------------------------------------------------------
+
+/** An explicit `dataDir` wins; the default yields to `EVE_TIME_TRAVEL_DATA_DIR`. */
+const resolveDataDir = (dataDir: string | undefined) =>
+  Effect.gen(function* () {
+    if (dataDir && dataDir !== DEFAULT_DATA_DIR) return path.resolve(dataDir);
+    const fromEnv = yield* envOption(Config.String("EVE_TIME_TRAVEL_DATA_DIR"), (s) => s === "");
+    return path.resolve(Option.getOrElse(fromEnv, () => DEFAULT_DATA_DIR));
+  });
+
+const fsOp = <A>(operation: LocalFsStorageError["operation"], target: string, run: () => Promise<A>) =>
+  Effect.tryPromise({ try: run, catch: (cause) => new LocalFsStorageError({ operation, path: target, cause }) });
+
+/**
+ * Local JSON backend: one `<key>.json` file per trace under `<dataDir>/traces`.
+ * Writes go to a sibling temp file that is renamed over the target, so readers
+ * never see a torn file; `Effect.ensuring` removes the temp file on every exit.
+ */
+export const makeLocalFsTraceBackend = (dataDir?: string): Effect.Effect<TraceBackendApi> =>
+  Effect.gen(function* () {
+    const dir = path.join(yield* resolveDataDir(dataDir), "traces");
+    const file = (key: string) => path.join(dir, `${key}.json`);
+
+    const keys = fsOp("readdir", dir, async () => {
+      try {
+        return (await readdir(dir)).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5));
+      } catch (error) {
+        if (isNotFound(error)) return [];
+        throw error;
+      }
+    });
+
+    const read = (key: string) =>
+      fsOp("read", file(key), async () => {
+        try {
+          return await readFile(file(key), "utf8");
+        } catch (error) {
+          if (isNotFound(error)) return undefined;
+          throw error;
+        }
+      }).pipe(
+        Effect.flatMap((text) => (text === undefined ? Effect.succeed(Option.none()) : decodeStored(text, file(key)))),
+      );
+
+    return {
+      mode: "local",
+      read,
+      readAll: keys.pipe(
+        Effect.flatMap((all) => Effect.forEach(all, read, { concurrency: 16 })),
+        Effect.map((traces) => traces.flatMap(Option.toArray)),
+      ),
+      write: (key, trace) =>
+        Effect.gen(function* () {
+          yield* fsOp("mkdir", dir, () => mkdir(dir, { recursive: true }));
+          const tmp = `${file(key)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+          yield* fsOp("write", tmp, () => writeFile(tmp, JSON.stringify(trace), "utf8")).pipe(
+            Effect.andThen(fsOp("rename", file(key), () => rename(tmp, file(key)))),
+            // After a successful rename the temp file is gone and this is a no-op.
+            Effect.ensuring(Effect.ignore(fsOp("remove", tmp, () => rm(tmp, { force: true })))),
+          );
+        }),
+      entries: keys.pipe(
+        Effect.flatMap((all) =>
+          Effect.forEach(
+            all,
+            (key) =>
+              fsOp("stat", file(key), () => stat(file(key))).pipe(
+                Effect.map((s) => Option.some({ key, writtenAt: s.mtimeMs })),
+                Effect.orElseSucceed(() => Option.none<{ key: string; writtenAt: number }>()),
+              ),
+            { concurrency: 16 },
+          ),
+        ),
+        Effect.map((found) => found.flatMap(Option.toArray)),
+      ),
+      remove: (toRemove) =>
+        Effect.forEach(toRemove, (key) => fsOp("remove", file(key), () => rm(file(key), { force: true })), {
+          concurrency: 16,
+          discard: true,
+        }),
+    } satisfies TraceBackendApi;
+  });
+
+export const LocalFsTraceBackendLive = (dataDir?: string) =>
+  Layer.effect(TraceBackend, makeLocalFsTraceBackend(dataDir));
+
+function isNotFound(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
+}
+
+// --- Vercel Blob -------------------------------------------------------------
+
+type BlobAccess = "private" | "public";
+type BlobSdk = typeof import("@vercel/blob");
+
+/** Two retries with exponential backoff (100 ms, 200 ms) for transient Blob failures. */
+const BLOB_RETRY = Schedule.max([Schedule.exponential("100 millis"), Schedule.recurs(2)]);
+
+const isAccessError = (cause: unknown) => /access/i.test(String((cause as Error | undefined)?.message ?? cause));
+/** Permanent Blob failures (auth, missing store, bad request) aren't worth retrying. */
+const isTransientBlobError = (error: BlobStorageError) =>
+  !/access|not found|does not exist|token|suspended|not allowed|too large|pathname/i.test(
+    String((error.cause as Error | undefined)?.message ?? error.cause),
+  );
+
+/**
+ * Vercel Blob backend. The SDK is imported lazily so local-only deployments never
+ * load it. `BLOB_READ_WRITE_TOKEN` is read once as a `Redacted` config value and
+ * only unwrapped at the SDK boundary. Traces are sensitive, so private blobs are
+ * preferred, with a one-time fallback to public access for public-only stores.
+ */
+export const makeVercelBlobTraceBackend = (blobPrefix: string = DEFAULT_BLOB_PREFIX): Effect.Effect<TraceBackendApi> =>
+  Effect.gen(function* () {
+    const token = yield* blobToken;
+    const preferred = yield* envOption(Config.String("EVE_TIME_TRAVEL_BLOB_ACCESS"), (s) => s === "");
+    const prefix = `${blobPrefix.replace(/^\/+/, "")}${blobPrefix && !blobPrefix.endsWith("/") ? "/" : ""}traces/`;
+    const pathname = (key: string) => `${prefix}${key}.json`;
+    const auth = Option.match(token, { onNone: () => ({}), onSome: (t) => ({ token: Redacted.value(t) }) });
+    let access: BlobAccess = Option.getOrUndefined(preferred) === "public" ? "public" : "private";
+
+    const sdk = Effect.promise((): Promise<BlobSdk> => import("@vercel/blob"));
+
+    const call = <A>(
+      operation: BlobStorageError["operation"],
+      target: string | undefined,
+      run: (blob: BlobSdk) => Promise<A>,
+    ) =>
+      sdk.pipe(
+        Effect.flatMap((blob) =>
+          Effect.tryPromise({
+            try: () => run(blob),
+            catch: (cause) => new BlobStorageError({ operation, ...(target ? { pathname: target } : {}), cause }),
+          }),
+        ),
+        Effect.retry({ schedule: BLOB_RETRY, while: isTransientBlobError }),
+        Effect.withSpan(`time-travel.blob.${operation}`, { attributes: { pathname: target ?? prefix, access } }),
+      );
+
+    /** Runs with the current access mode; on an access error, retries once with the other and keeps it. */
+    const withAccess = <A>(
+      operation: BlobStorageError["operation"],
+      target: string,
+      run: (blob: BlobSdk, a: BlobAccess) => Promise<A>,
+    ) =>
+      call(operation, target, (blob) => run(blob, access)).pipe(
+        Effect.catchIf(
+          (error) => isAccessError(error.cause),
+          () => {
+            const other: BlobAccess = access === "private" ? "public" : "private";
+            return call(operation, target, (blob) => run(blob, other)).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  access = other;
+                }),
+              ),
+            );
+          },
+        ),
+      );
+
+    const listAll = call("list", undefined, async (blob) => {
+      const blobs: { pathname: string; uploadedAt: Date }[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await blob.list({ prefix, cursor, limit: 1000, ...auth });
+        blobs.push(...page.blobs);
+        cursor = page.hasMore ? page.cursor : undefined;
+      } while (cursor);
+      return blobs;
+    });
+
+    const readPath = (blobPathname: string) =>
+      withAccess("get", blobPathname, async (blob, a) => {
+        const result = await blob.get(blobPathname, { access: a, useCache: false, ...auth });
+        if (!result || result.statusCode !== 200) return undefined;
+        return new Response(result.stream).text();
+      }).pipe(
+        Effect.flatMap((text) => (text === undefined ? Effect.succeed(Option.none()) : decodeStored(text, blobPathname))),
+      );
+
+    return {
+      mode: "vercel-blob",
+      read: (key) =>
+        call("head", pathname(key), async (blob) => {
+          try {
+            await blob.head(pathname(key), auth);
+            return true;
+          } catch (error) {
+            if (error instanceof blob.BlobNotFoundError) return false;
+            throw error;
+          }
+        }).pipe(Effect.flatMap((exists) => (exists ? readPath(pathname(key)) : Effect.succeed(Option.none())))),
+      readAll: listAll.pipe(
+        Effect.flatMap((blobs) => Effect.forEach(blobs, (b) => readPath(b.pathname), { concurrency: 8 })),
+        Effect.map((traces) => traces.flatMap(Option.toArray)),
+      ),
+      write: (key, trace) =>
+        withAccess("put", pathname(key), (blob, a) =>
+          blob.put(pathname(key), JSON.stringify(trace), {
+            access: a,
+            addRandomSuffix: false,
+            allowOverwrite: true,
+            contentType: "application/json",
+            ...auth,
+          }),
+        ).pipe(Effect.asVoid),
+      entries: listAll.pipe(
+        Effect.map((blobs) =>
+          blobs.map((b) => ({ key: b.pathname.slice(prefix.length, -".json".length), writtenAt: b.uploadedAt.getTime() })),
+        ),
+      ),
+      remove: (keys) =>
+        keys.length === 0 ? Effect.void : call("del", undefined, (blob) => blob.del(keys.map(pathname), auth)),
+    } satisfies TraceBackendApi;
+  });
+
+export const VercelBlobTraceBackendLive = (blobPrefix?: string) =>
+  Layer.effect(TraceBackend, makeVercelBlobTraceBackend(blobPrefix));
+
+// ---------------------------------------------------------------------------
+// Trace store service
 // ---------------------------------------------------------------------------
 
 export interface TraceStoreOptions {
@@ -218,9 +606,129 @@ export interface TraceStoreOptions {
   readonly blobPrefix?: string;
   readonly dataDir?: string;
   readonly maxTraces?: number;
-  readonly redactKeys?: string[];
+  readonly redactKeys?: readonly string[];
 }
 
+/** The Effect-native trace store. Every operation is traced as a `time-travel.store.*` span. */
+export interface TraceStoreApi {
+  readonly backend: TraceStorageMode;
+  /** Every stored trace, most recently updated first. */
+  readonly listTraces: Effect.Effect<TraceRecord[], TraceStorageError>;
+  /** The trace for `sessionId`, if stored. */
+  findTrace(sessionId: string): Effect.Effect<Option.Option<TraceRecord>, TraceStorageError>;
+  /** The trace for `sessionId`, failing with a typed error when it isn't stored. */
+  getTrace(
+    sessionId: string,
+  ): Effect.Effect<TraceRecord, TraceNotFoundError | InvalidSessionIdError | TraceStorageError>;
+  /** Redacts and persists `trace`, then prunes the oldest non-sample traces beyond `maxTraces`. */
+  saveTrace(trace: TraceRecord): Effect.Effect<TraceRecord, TraceStorageError>;
+  /** Traces forked from `parentSessionId`, oldest first. */
+  listForks(parentSessionId: string): Effect.Effect<TraceRecord[], TraceStorageError>;
+  /** The fork lineage of every stored trace. */
+  readonly forkGraph: Effect.Effect<ForkGraph, TraceStorageError>;
+  /** Persists {@link SAMPLE_TRACES} when the store holds nothing, then lists every trace. */
+  readonly seedIfEmpty: Effect.Effect<TraceRecord[], TraceStorageError>;
+}
+
+export class TraceStoreService extends Context.Service<TraceStoreService, TraceStoreApi>()(
+  "eve-time-travel/TraceStoreService",
+) {}
+
+/** `blob` when forced, or under `auto` when `BLOB_READ_WRITE_TOKEN` is set; `fs` otherwise. */
+export const resolveStorageBackend = (options: TraceStoreOptions): Effect.Effect<"blob" | "fs"> => {
+  const storage = options.storage ?? "auto";
+  if (storage !== "auto") return Effect.succeed(storage);
+  return blobToken.pipe(Effect.map((token) => (Option.isSome(token) ? "blob" : "fs")));
+};
+
+/** The backend layer `options` select. */
+export const TraceBackendLayer = (options: TraceStoreOptions = {}): Layer.Layer<TraceBackend> =>
+  Layer.effect(
+    TraceBackend,
+    Effect.flatMap(resolveStorageBackend(options), (choice) =>
+      choice === "blob" ? makeVercelBlobTraceBackend(options.blobPrefix) : makeLocalFsTraceBackend(options.dataDir),
+    ),
+  );
+
+const SAMPLE_KEYS = new Set(SAMPLE_TRACES.map((t) => traceKey(t.sessionId)));
+
+/** Builds the store on top of whichever `TraceBackend` is in context. */
+export const makeTraceStore = (options: TraceStoreOptions = {}): Effect.Effect<TraceStoreApi, never, TraceBackend> =>
+  Effect.gen(function* () {
+    const backend = yield* TraceBackend;
+    const maxTraces = options.maxTraces ?? DEFAULT_MAX_TRACES;
+    const redactKeys = options.redactKeys ?? DEFAULT_REDACT_KEYS;
+
+    const prune = Effect.gen(function* () {
+      const prunable = (yield* backend.entries).filter((e) => !SAMPLE_KEYS.has(e.key));
+      if (prunable.length <= maxTraces) return;
+      prunable.sort((a, b) => b.writtenAt - a.writtenAt);
+      yield* backend.remove(prunable.slice(maxTraces).map((e) => e.key));
+    });
+
+    const listTraces = backend.readAll.pipe(
+      Effect.map((traces) => traces.sort(byUpdatedDesc)),
+      Effect.withSpan("time-travel.store.listTraces"),
+    );
+    const forkGraph = backend.readAll.pipe(Effect.map(buildForkGraph), Effect.withSpan("time-travel.store.forkGraph"));
+
+    const findTrace = (sessionId: string) =>
+      (sessionId === "" ? Effect.succeed(Option.none<TraceRecord>()) : backend.read(traceKey(sessionId))).pipe(
+        Effect.withSpan("time-travel.store.findTrace", { attributes: { sessionId } }),
+      );
+
+    return {
+      backend: backend.mode,
+      listTraces,
+      findTrace,
+      getTrace: (sessionId) =>
+        sessionId.trim() === ""
+          ? Effect.fail(new InvalidSessionIdError({ sessionId, reason: "a session id is required" }))
+          : findTrace(sessionId).pipe(
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => Effect.fail(new TraceNotFoundError({ sessionId })),
+                  onSome: Effect.succeed,
+                }),
+              ),
+            ),
+      saveTrace: (trace) =>
+        Effect.gen(function* () {
+          const redacted = redactTrace(trace, redactKeys);
+          yield* backend.write(traceKey(trace.sessionId), redacted);
+          // Pruning is housekeeping: a failure is logged and never fails the save.
+          yield* prune.pipe(
+            Effect.catchCause((cause) => Console.warn("[eve-time-travel] pruning traces failed", Cause.squash(cause))),
+          );
+          return redacted;
+        }).pipe(Effect.withSpan("time-travel.store.saveTrace", { attributes: { sessionId: trace.sessionId } })),
+      listForks: (parentSessionId) =>
+        forkGraph.pipe(
+          Effect.map((graph) => forksOf(graph, parentSessionId)),
+          Effect.withSpan("time-travel.store.listForks", { attributes: { parentSessionId } }),
+        ),
+      forkGraph,
+      seedIfEmpty: Effect.gen(function* () {
+        const existing = yield* backend.entries;
+        if (existing.length === 0) {
+          yield* Effect.forEach(SAMPLE_TRACES, (sample) => backend.write(traceKey(sample.sessionId), sample), {
+            discard: true,
+          });
+        }
+        return yield* listTraces;
+      }).pipe(Effect.withSpan("time-travel.store.seedIfEmpty")),
+    } satisfies TraceStoreApi;
+  });
+
+/** `TraceStoreService` over the backend `options` select. */
+export const TraceStoreLayer = (options: TraceStoreOptions = {}): Layer.Layer<TraceStoreService> =>
+  Layer.effect(TraceStoreService, makeTraceStore(options)).pipe(Layer.provide(TraceBackendLayer(options)));
+
+// ---------------------------------------------------------------------------
+// Promise facade
+// ---------------------------------------------------------------------------
+
+/** Promise API over {@link TraceStoreService}, for callers outside Effect. */
 export interface TraceStore {
   backend(): TraceStorageMode;
   /** Every stored trace, most recently updated first. */
@@ -234,75 +742,26 @@ export interface TraceStore {
   seedIfEmpty(): Promise<TraceRecord[]>;
 }
 
-export const DEFAULT_DATA_DIR = ".data/time-travel";
-export const DEFAULT_BLOB_PREFIX = "eve-time-travel/";
-export const DEFAULT_MAX_TRACES = 100;
-export const DEFAULT_REDACT_KEYS = ["apiKey", "token", "secret", "password", "authorization"];
-
-/** Raw storage operations each backend implements; the store adds redaction, sorting, and pruning. */
-interface Backend {
-  readonly mode: TraceStorageMode;
-  read(key: string): Promise<TraceRecord | null>;
-  readAll(): Promise<TraceRecord[]>;
-  write(key: string, trace: TraceRecord): Promise<void>;
-  /** Keys with their last-write time, for pruning. */
-  entries(): Promise<{ key: string; writtenAt: number }[]>;
-  remove(keys: string[]): Promise<void>;
-}
-
+/**
+ * A promise-returning trace store backed by its own `ManagedRuntime`. The
+ * backend is chosen once, here, so `backend()` answers synchronously and every
+ * later call uses the same storage.
+ */
 export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
-  const storage = options.storage ?? "auto";
-  const useBlob = storage === "blob" || (storage === "auto" && Boolean(process.env.BLOB_READ_WRITE_TOKEN));
-  const maxTraces = options.maxTraces ?? DEFAULT_MAX_TRACES;
-  const redactKeys = options.redactKeys ?? DEFAULT_REDACT_KEYS;
-  const backend: Backend = useBlob
-    ? blobBackend(options.blobPrefix ?? DEFAULT_BLOB_PREFIX)
-    : fsBackend(resolveDataDir(options.dataDir));
-
-  const listTraces = async () => (await backend.readAll()).sort(byUpdatedDesc);
+  const choice = Effect.runSync(resolveStorageBackend(options));
+  const runtime = ManagedRuntime.make(TraceStoreLayer({ ...options, storage: choice }));
+  const run = <A, E>(f: (store: TraceStoreApi) => Effect.Effect<A, E>) =>
+    runtime.runPromise(TraceStoreService.use(f));
+  const mode: TraceStorageMode = choice === "blob" ? "vercel-blob" : "local";
 
   return {
-    backend: () => backend.mode,
-    listTraces,
-    async getTrace(sessionId) {
-      return backend.read(traceKey(sessionId));
-    },
-    async saveTrace(trace) {
-      const redacted = redactTrace(trace, redactKeys);
-      await backend.write(traceKey(trace.sessionId), redacted);
-      await prune(backend, maxTraces).catch((error: unknown) => {
-        console.warn("[eve-time-travel] pruning traces failed", error);
-      });
-      return redacted;
-    },
-    async listForks(parentSessionId) {
-      return (await backend.readAll())
-        .filter((trace) => trace.fork?.parentSessionId === parentSessionId)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    },
-    async seedIfEmpty() {
-      const existing = await backend.entries();
-      if (existing.length === 0) {
-        for (const sample of SAMPLE_TRACES) await backend.write(traceKey(sample.sessionId), sample);
-      }
-      return listTraces();
-    },
+    backend: () => mode,
+    listTraces: () => run((s) => s.listTraces),
+    getTrace: (sessionId) => run((s) => s.findTrace(sessionId).pipe(Effect.map(Option.getOrNull))),
+    saveTrace: (trace) => run((s) => s.saveTrace(trace)),
+    listForks: (parentSessionId) => run((s) => s.listForks(parentSessionId)),
+    seedIfEmpty: () => run((s) => s.seedIfEmpty),
   };
-}
-
-/** An explicit `dataDir` wins; the default yields to `EVE_TIME_TRAVEL_DATA_DIR`. */
-function resolveDataDir(dataDir: string | undefined): string {
-  if (dataDir && dataDir !== DEFAULT_DATA_DIR) return path.resolve(dataDir);
-  return path.resolve(process.env.EVE_TIME_TRAVEL_DATA_DIR || DEFAULT_DATA_DIR);
-}
-
-const SAMPLE_KEYS = new Set(SAMPLE_TRACES.map((t) => traceKey(t.sessionId)));
-
-async function prune(backend: Backend, maxTraces: number): Promise<void> {
-  const prunable = (await backend.entries()).filter((e) => !SAMPLE_KEYS.has(e.key));
-  if (prunable.length <= maxTraces) return;
-  prunable.sort((a, b) => b.writtenAt - a.writtenAt);
-  await backend.remove(prunable.slice(maxTraces).map((e) => e.key));
 }
 
 /** A filesystem- and URL-safe key for a session id; unsafe ids get a hash suffix to stay unique. */
@@ -314,176 +773,4 @@ export function traceKey(sessionId: string): string {
 
 function byUpdatedDesc(a: TraceRecord, b: TraceRecord): number {
   return b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt);
-}
-
-function parseTrace(text: string, source: string): TraceRecord | null {
-  try {
-    const value = JSON.parse(text) as TraceRecord;
-    return value && typeof value.sessionId === "string" ? value : null;
-  } catch (error) {
-    console.warn(`[eve-time-travel] skipping unreadable trace ${source}`, error);
-    return null;
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Local JSON backend
-// ---------------------------------------------------------------------------
-
-function fsBackend(dataDir: string): Backend {
-  const dir = path.join(dataDir, "traces");
-  const file = (key: string) => path.join(dir, `${key}.json`);
-  const keys = async () => {
-    try {
-      return (await readdir(dir)).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5));
-    } catch (error) {
-      if (isNotFound(error)) return [];
-      throw error;
-    }
-  };
-  const read = async (key: string) => {
-    try {
-      return parseTrace(await readFile(file(key), "utf8"), file(key));
-    } catch (error) {
-      if (isNotFound(error)) return null;
-      throw error;
-    }
-  };
-
-  return {
-    mode: "local",
-    read,
-    async readAll() {
-      const traces = await Promise.all((await keys()).map(read));
-      return traces.filter((t): t is TraceRecord => t !== null);
-    },
-    async write(key, trace) {
-      await mkdir(dir, { recursive: true });
-      // Write to a sibling temp file and rename over the target: readers never see a torn file.
-      const tmp = `${file(key)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-      try {
-        await writeFile(tmp, JSON.stringify(trace), "utf8");
-        await rename(tmp, file(key));
-      } catch (error) {
-        await rm(tmp, { force: true });
-        throw error;
-      }
-    },
-    async entries() {
-      const result = await Promise.all(
-        (await keys()).map(async (key) => {
-          try {
-            return { key, writtenAt: (await stat(file(key))).mtimeMs };
-          } catch {
-            return null;
-          }
-        }),
-      );
-      return result.filter((e): e is { key: string; writtenAt: number } => e !== null);
-    },
-    async remove(toRemove) {
-      await Promise.all(toRemove.map((key) => rm(file(key), { force: true })));
-    },
-  };
-}
-
-function isNotFound(error: unknown): boolean {
-  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
-}
-
-// ---------------------------------------------------------------------------
-// Vercel Blob backend
-// ---------------------------------------------------------------------------
-
-type BlobAccess = "private" | "public";
-
-function blobBackend(blobPrefix: string): Backend {
-  const prefix = `${blobPrefix.replace(/^\/+/, "")}${blobPrefix && !blobPrefix.endsWith("/") ? "/" : ""}traces/`;
-  const pathname = (key: string) => `${prefix}${key}.json`;
-  // Traces are sensitive, so prefer private blobs; fall back once if the store is public-only.
-  let access: BlobAccess = process.env.EVE_TIME_TRAVEL_BLOB_ACCESS === "public" ? "public" : "private";
-  const withAccess = async <T>(fn: (a: BlobAccess) => Promise<T>): Promise<T> => {
-    try {
-      return await fn(access);
-    } catch (error) {
-      if (!/access/i.test(String((error as Error)?.message ?? error))) throw error;
-      const other: BlobAccess = access === "private" ? "public" : "private";
-      const result = await fn(other);
-      access = other;
-      return result;
-    }
-  };
-
-  const listAll = async () => {
-    const { list } = await import("@vercel/blob");
-    const blobs: { pathname: string; uploadedAt: Date }[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await list({ prefix, cursor, limit: 1000 });
-      blobs.push(...page.blobs);
-      cursor = page.hasMore ? page.cursor : undefined;
-    } while (cursor);
-    return blobs;
-  };
-
-  const readPath = async (blobPathname: string): Promise<TraceRecord | null> => {
-    const { get } = await import("@vercel/blob");
-    const result = await withAccess((a) => get(blobPathname, { access: a, useCache: false }));
-    if (!result || result.statusCode !== 200) return null;
-    return parseTrace(await new Response(result.stream).text(), blobPathname);
-  };
-
-  return {
-    mode: "vercel-blob",
-    async read(key) {
-      const { head, BlobNotFoundError } = await import("@vercel/blob");
-      try {
-        await head(pathname(key));
-      } catch (error) {
-        if (error instanceof BlobNotFoundError) return null;
-        throw error;
-      }
-      return readPath(pathname(key));
-    },
-    async readAll() {
-      const blobs = await listAll();
-      const traces = await mapLimit(blobs, 8, (blob) => readPath(blob.pathname));
-      return traces.filter((t): t is TraceRecord => t !== null);
-    },
-    async write(key, trace) {
-      const { put } = await import("@vercel/blob");
-      await withAccess((a) =>
-        put(pathname(key), JSON.stringify(trace), {
-          access: a,
-          addRandomSuffix: false,
-          allowOverwrite: true,
-          contentType: "application/json",
-        }),
-      );
-    },
-    async entries() {
-      return (await listAll()).map((blob) => ({
-        key: blob.pathname.slice(prefix.length, -".json".length),
-        writtenAt: blob.uploadedAt.getTime(),
-      }));
-    },
-    async remove(keys) {
-      if (keys.length === 0) return;
-      const { del } = await import("@vercel/blob");
-      await del(keys.map(pathname));
-    },
-  };
-}
-
-async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index] as T);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
 }

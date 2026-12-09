@@ -7,8 +7,9 @@
  *
  * eve names tools by file path, so each tool is re-exported from its own file in `agent/tools/`.
  */
+import { Effect, Schema } from "effect";
 import { defineTool } from "eve/tools";
-import { z } from "zod";
+import { toEveSchema } from "./effect-schema";
 import {
   SERVICES,
   buildErrorLogs,
@@ -17,54 +18,66 @@ import {
   failFlaky,
 } from "./scenario-data";
 
-const service = z
-  .enum(SERVICES)
-  .describe(`Service to inspect. One of: ${SERVICES.join(", ")}.`);
+const Service = Schema.Literals(SERVICES).annotate({
+  description: `Service to inspect. One of: ${SERVICES.join(", ")}.`,
+});
+
+/** Integer input with an inclusive range and a decoding default the model may omit. */
+const boundedInt = (minimum: number, maximum: number, fallback: number) =>
+  Schema.Int.check(Schema.isBetween({ minimum, maximum }))
+    .annotate({ default: fallback })
+    .pipe(Schema.withDecodingDefaultKey(Effect.succeed(fallback)));
 
 const failureModes = {
-  flaky: z
-    .boolean()
-    .optional()
-    .describe("Demo only: simulate a flaky upstream that fails with a 503. Omit in normal use."),
-  bloated: z
-    .boolean()
-    .optional()
-    .describe("Demo only: return an oversized raw payload to spike context. Omit in normal use."),
+  flaky: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description: "Demo only: simulate a flaky upstream that fails with a 503. Omit in normal use.",
+    }),
+  ),
+  bloated: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description: "Demo only: return an oversized raw payload to spike context. Omit in normal use.",
+    }),
+  ),
 };
 
-const telemetryPoint = z.object({
-  at: z.string(),
-  endpoint: z.string(),
-  p95Ms: z.number(),
-  errorRate: z.number(),
-  rps: z.number(),
+const TelemetryPoint = Schema.Struct({
+  at: Schema.String,
+  endpoint: Schema.String,
+  p95Ms: Schema.Finite,
+  errorRate: Schema.Finite,
+  rps: Schema.Finite,
+});
+
+export const ServiceTelemetrySchema = Schema.Struct({
+  service: Schema.String,
+  owner: Schema.String,
+  windowMinutes: Schema.Finite,
+  capturedAt: Schema.String,
+  deployedVersion: Schema.String,
+  p50Ms: Schema.Finite,
+  p95Ms: Schema.Finite,
+  p99Ms: Schema.Finite,
+  errorRate: Schema.Finite,
+  rps: Schema.Finite,
+  saturation: Schema.Finite,
+  healthy: Schema.Boolean,
+  alerts: Schema.Array(Schema.String),
+  series: Schema.Array(TelemetryPoint),
 });
 
 export const fetchServiceTelemetry = defineTool({
   description:
     "Fetch golden-signal telemetry (latency percentiles, error rate, throughput, saturation, " +
     "active alerts, and a short trend) for one service.",
-  inputSchema: z.object({
-    service,
-    windowMinutes: z.number().int().min(5).max(1440).default(60),
-    ...failureModes,
-  }),
-  outputSchema: z.object({
-    service: z.string(),
-    owner: z.string(),
-    windowMinutes: z.number(),
-    capturedAt: z.string(),
-    deployedVersion: z.string(),
-    p50Ms: z.number(),
-    p95Ms: z.number(),
-    p99Ms: z.number(),
-    errorRate: z.number(),
-    rps: z.number(),
-    saturation: z.number(),
-    healthy: z.boolean(),
-    alerts: z.array(z.string()),
-    series: z.array(telemetryPoint),
-  }),
+  inputSchema: toEveSchema(
+    Schema.Struct({
+      service: Service,
+      windowMinutes: boundedInt(5, 1440, 60),
+      ...failureModes,
+    }),
+  ),
+  outputSchema: toEveSchema(ServiceTelemetrySchema),
   label: { start: ({ service }) => `Fetching telemetry for ${service}` },
   async execute({ service, windowMinutes, flaky, bloated }) {
     if (flaky) failFlaky("telemetry-gateway", service);
@@ -72,42 +85,50 @@ export const fetchServiceTelemetry = defineTool({
   },
 });
 
+export const ErrorLogResultSchema = Schema.Struct({
+  service: Schema.String,
+  query: Schema.NullOr(Schema.String),
+  total: Schema.Finite,
+  returned: Schema.Finite,
+  truncated: Schema.Boolean,
+  topSignatures: Schema.Array(
+    Schema.Struct({
+      signature: Schema.String,
+      count: Schema.Finite,
+      firstSeen: Schema.String,
+      lastSeen: Schema.String,
+      sampleTraceId: Schema.String,
+    }),
+  ),
+  entries: Schema.Array(
+    Schema.Struct({
+      at: Schema.String,
+      level: Schema.Literals(["error", "warn"]),
+      endpoint: Schema.String,
+      message: Schema.String,
+      traceId: Schema.String,
+      stack: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+
 export const queryErrorLogs = defineTool({
   description:
     "Query recent error and warning logs for one service. Returns grouped error signatures " +
     "with counts plus a bounded sample of raw entries.",
-  inputSchema: z.object({
-    service,
-    query: z.string().min(1).max(200).optional().describe("Case-insensitive signature filter."),
-    limit: z.number().int().min(1).max(50).default(20),
-    ...failureModes,
-  }),
-  outputSchema: z.object({
-    service: z.string(),
-    query: z.string().nullable(),
-    total: z.number(),
-    returned: z.number(),
-    truncated: z.boolean(),
-    topSignatures: z.array(
-      z.object({
-        signature: z.string(),
-        count: z.number(),
-        firstSeen: z.string(),
-        lastSeen: z.string(),
-        sampleTraceId: z.string(),
-      }),
-    ),
-    entries: z.array(
-      z.object({
-        at: z.string(),
-        level: z.enum(["error", "warn"]),
-        endpoint: z.string(),
-        message: z.string(),
-        traceId: z.string(),
-        stack: z.string().optional(),
-      }),
-    ),
-  }),
+  inputSchema: toEveSchema(
+    Schema.Struct({
+      service: Service,
+      query: Schema.optionalKey(
+        Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)).annotate({
+          description: "Case-insensitive signature filter.",
+        }),
+      ),
+      limit: boundedInt(1, 50, 20),
+      ...failureModes,
+    }),
+  ),
+  outputSchema: toEveSchema(ErrorLogResultSchema),
   label: { start: ({ service }) => `Querying error logs for ${service}` },
   async execute({ service, query, limit, flaky, bloated }) {
     if (flaky) failFlaky("log-search", service);
@@ -115,33 +136,37 @@ export const queryErrorLogs = defineTool({
   },
 });
 
+export const ReleaseHealthSchema = Schema.Struct({
+  service: Schema.String,
+  currentVersion: Schema.String,
+  candidateVersion: Schema.String,
+  verdict: Schema.Literals(["go", "hold", "rollback"]),
+  checks: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      status: Schema.Literals(["pass", "warn", "fail"]),
+      detail: Schema.String,
+    }),
+  ),
+  blockers: Schema.Array(Schema.String),
+  evaluatedAt: Schema.String,
+  canary: Schema.optionalKey(
+    Schema.Struct({ samples: Schema.Array(Schema.Struct({ at: Schema.String, errorRate: Schema.Finite })) }),
+  ),
+});
+
 export const checkReleaseHealth = defineTool({
   description:
     "Evaluate release readiness for a service's candidate build: canary error rate, saturation " +
     "headroom, migrations, and error budget. Returns a go / hold / rollback verdict.",
-  inputSchema: z.object({
-    service,
-    candidateVersion: z.string().min(1).max(64).optional(),
-    ...failureModes,
-  }),
-  outputSchema: z.object({
-    service: z.string(),
-    currentVersion: z.string(),
-    candidateVersion: z.string(),
-    verdict: z.enum(["go", "hold", "rollback"]),
-    checks: z.array(
-      z.object({
-        name: z.string(),
-        status: z.enum(["pass", "warn", "fail"]),
-        detail: z.string(),
-      }),
-    ),
-    blockers: z.array(z.string()),
-    evaluatedAt: z.string(),
-    canary: z
-      .object({ samples: z.array(z.object({ at: z.string(), errorRate: z.number() })) })
-      .optional(),
-  }),
+  inputSchema: toEveSchema(
+    Schema.Struct({
+      service: Service,
+      candidateVersion: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+      ...failureModes,
+    }),
+  ),
+  outputSchema: toEveSchema(ReleaseHealthSchema),
   label: { start: ({ service }) => `Checking release health for ${service}` },
   async execute({ service, candidateVersion, flaky, bloated }) {
     if (flaky) failFlaky("release-controller", service);

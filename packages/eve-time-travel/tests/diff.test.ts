@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@effect/vitest";
 import { diffTraces } from "../extension/lib/diff";
 import { SAMPLE_TRACES } from "../extension/lib/store";
 import { makeTrace, type CallSpec } from "./fixtures";

@@ -1,6 +1,8 @@
+import { Cause, Effect, Option } from "effect";
 import { defineHook } from "eve/hooks";
 import { call, type SessionView } from "eve/events";
-import { getTraceStore, withSessionLock } from "../lib/runtime.js";
+import { runTimeTravel, SessionLockService } from "../lib/runtime.js";
+import { TraceStoreService } from "../lib/store.js";
 import { traceFromView } from "../lib/view-trace.js";
 
 interface CaptureContext {
@@ -23,26 +25,42 @@ async function capture(
   summary: string,
   payload?: Record<string, unknown>,
 ): Promise<void> {
+  const program = Effect.gen(function* () {
+    const store = yield* TraceStoreService;
+    const locks = yield* SessionLockService;
+    yield* locks.withSessionLock(
+      ctx.session.id,
+      Effect.gen(function* () {
+        const previous = Option.getOrNull(yield* store.findTrace(ctx.session.id));
+        const trace = traceFromView(
+          ctx.view,
+          previous,
+          { sessionId: ctx.session.id, agentName: ctx.agent.name, now: ctx.now },
+          {
+            // Positions are (line, index); fold them into one increasing number for ordering.
+            line: ctx.position.line * 1_000 + ctx.position.index,
+            type,
+            timestamp: ctx.now.toISOString(),
+            summary,
+            ...(payload ? { payload } : {}),
+          },
+        );
+        yield* store.saveTrace(trace);
+      }),
+    );
+  }).pipe(
+    Effect.withSpan("time-travel.capture", { attributes: { sessionId: ctx.session.id, event: type } }),
+    // Capture is best effort: any failure, typed or not, is logged and never fails the agent's turn.
+    Effect.catchCause((cause) =>
+      Effect.sync(() =>
+        console.warn(`[eve-time-travel] failed to capture ${type} for session ${ctx.session.id}`, Cause.squash(cause)),
+      ),
+    ),
+  );
   try {
-    const store = getTraceStore();
-    await withSessionLock(ctx.session.id, async () => {
-      const previous = await store.getTrace(ctx.session.id);
-      const trace = traceFromView(
-        ctx.view,
-        previous,
-        { sessionId: ctx.session.id, agentName: ctx.agent.name, now: ctx.now },
-        {
-          // Positions are (line, index); fold them into one increasing number for ordering.
-          line: ctx.position.line * 1_000 + ctx.position.index,
-          type,
-          timestamp: ctx.now.toISOString(),
-          summary,
-          ...(payload ? { payload } : {}),
-        },
-      );
-      await store.saveTrace(trace);
-    });
+    await runTimeTravel(program);
   } catch (error) {
+    // Only reachable if the runtime itself can't be built (for example, the mount isn't bound yet).
     console.warn(`[eve-time-travel] failed to capture ${type} for session ${ctx.session.id}`, error);
   }
 }

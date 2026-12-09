@@ -6,6 +6,8 @@
  * repeatable, and lets a Time Travel fork diff against its parent without timestamp noise.
  */
 
+import { Data } from "effect";
+
 export const SCENARIO_CLOCK = "2026-12-08T14:00:00.000Z";
 
 export const SERVICES = [
@@ -103,17 +105,26 @@ export interface FailureModes {
   readonly bloated?: boolean;
 }
 
-export class UpstreamUnavailableError extends Error {
-  override readonly name = "UpstreamUnavailableError";
+/**
+ * The flaky-mode upstream failure. A tagged error: its `name` is the tag, so traces and
+ * generated evals still record it as `UpstreamUnavailableError: <message>`.
+ */
+export class UpstreamUnavailableError extends Data.TaggedError("UpstreamUnavailableError")<{
+  readonly source: string;
+  readonly service: string;
+}> {
+  override get message(): string {
+    return (
+      `${this.source} returned 503 Service Unavailable for ${this.service} after 2500ms ` +
+      `(flaky mode). The upstream is degraded; retry without flaky: true, ` +
+      `or fork this step in Time Travel and override the tool output.`
+    );
+  }
 }
 
 /** Throws the deterministic flaky-mode failure for `source`. */
 export function failFlaky(source: string, service: string): never {
-  throw new UpstreamUnavailableError(
-    `${source} returned 503 Service Unavailable for ${service} after 2500ms ` +
-      `(flaky mode). The upstream is degraded; retry without flaky: true, ` +
-      `or fork this step in Time Travel and override the tool output.`,
-  );
+  throw new UpstreamUnavailableError({ source, service });
 }
 
 export function isServiceName(value: string): value is ServiceName {

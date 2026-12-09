@@ -1,7 +1,8 @@
+import { Cause, Effect, Match, Schema, SchemaIssue } from "effect";
 import { defineChannel, GET, POST } from "eve/channels";
 import { localDev, routeAuth, vercelOidc } from "eve/channels/auth";
-import { z } from "zod";
 import {
+  ForkRequestSchema,
   TIME_TRAVEL_ROUTES,
   type ExportEvalResponse,
   type ForkRequest,
@@ -11,123 +12,154 @@ import {
   type TraceRecord,
   type TrajectoryDiff,
 } from "../lib/contracts.js";
-import { diffTraces } from "../lib/diff.js";
-import { generateEvalFromTrace } from "../lib/eval-codegen.js";
-import { buildCounterfactualFork, forkSessionId } from "../lib/fork.js";
-import { getTraceStore } from "../lib/runtime.js";
+import { diffTracesEffect } from "../lib/diff.js";
+import {
+  ForkError,
+  TraceNotFoundError,
+  type EvalCodegenError,
+  type InvalidSessionIdError,
+  type TraceStorageError,
+} from "../lib/errors.js";
+import { generateEvalEffect } from "../lib/eval-codegen.js";
+import { buildCounterfactualForkEffect, forkSessionId } from "../lib/fork.js";
+import { runTimeTravel, type TimeTravelServices } from "../lib/runtime.js";
+import { TraceStoreService } from "../lib/store.js";
 import { previewOf, safeStringify, truncate } from "../lib/trace-builder.js";
 
 const BASE = TIME_TRAVEL_ROUTES.traces;
 
-const forkRequestSchema = z.object({
-  branchStepIndex: z.number().int().min(0),
-  overrideToolName: z.string().min(1).optional(),
-  overrideToolOutput: z.unknown().optional(),
-  injectedSteering: z.string().optional(),
-  modelOverride: z.string().min(1).optional(),
-  promptPrefix: z.string().optional(),
-  executeLive: z.boolean().optional(),
-  title: z.string().min(1).max(200).optional(),
-});
+const decodeForkRequest = Schema.decodeUnknownEffect(ForkRequestSchema);
+const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1();
 
 /**
  * Devtools API for the time-travel UI. Reads are open like the rest of the
  * channel; a live fork starts a real agent session, so it requires an
  * authenticated caller (Vercel OIDC, or the local dev server).
+ *
+ * Each route is an Effect program over `TraceStoreService`; `respond` maps its
+ * typed failures to HTTP responses in one place.
  */
 export default defineChannel({
   routes: [
     GET(BASE, async () =>
-      handle(async () => {
-        const store = getTraceStore();
-        const traces = await store.seedIfEmpty();
-        return json<TraceListResponse>({ storage: store.backend(), traces });
-      }),
+      respond(
+        "list",
+        Effect.gen(function* () {
+          const store = yield* TraceStoreService;
+          const traces = yield* store.seedIfEmpty;
+          return json<TraceListResponse>({ storage: store.backend, traces });
+        }),
+      ),
     ),
 
     GET(`${BASE}/:sessionId`, async (_request, { params }) =>
-      handle(async () => {
-        const store = getTraceStore();
-        await store.seedIfEmpty();
-        const trace = await store.getTrace(param(params, "sessionId"));
-        if (!trace) return notFound("trace", param(params, "sessionId"));
-        const forks = await store.listForks(trace.sessionId);
-        return json<TraceDetailResponse>({ storage: store.backend(), trace, forks });
-      }),
+      respond(
+        "detail",
+        Effect.gen(function* () {
+          const store = yield* TraceStoreService;
+          yield* store.seedIfEmpty;
+          const trace = yield* store.getTrace(param(params, "sessionId"));
+          const forks = yield* store.listForks(trace.sessionId);
+          return json<TraceDetailResponse>({ storage: store.backend, trace, forks });
+        }),
+      ),
     ),
 
     POST(`${BASE}/:sessionId/fork`, async (request, { from, params }) =>
-      handle(async () => {
-        const parsed = forkRequestSchema.safeParse(await request.json().catch(() => undefined));
-        if (!parsed.success) {
-          return json({ error: "invalid_fork_request", issues: parsed.error.issues }, 400);
-        }
-        const forkRequest = parsed.data as ForkRequest;
-        const store = getTraceStore();
-        const parent = await store.getTrace(param(params, "sessionId"));
-        if (!parent) return notFound("trace", param(params, "sessionId"));
+      respond(
+        "fork",
+        Effect.gen(function* () {
+          const body = yield* Effect.promise(() => request.json().catch(() => undefined));
+          const forkRequest: ForkRequest = yield* decodeForkRequest(body);
+          const store = yield* TraceStoreService;
+          const parent = yield* store.getTrace(param(params, "sessionId"));
 
-        if (!forkRequest.executeLive) {
-          const forkedTrace = await store.saveTrace(buildCounterfactualFork(parent, forkRequest));
-          return json<ForkResponse>({ forkedTrace, mode: "simulated-counterfactual" }, 201);
-        }
+          if (!forkRequest.executeLive) {
+            const forkedTrace = yield* store.saveTrace(yield* buildCounterfactualForkEffect(parent, forkRequest));
+            return json<ForkResponse>({ forkedTrace, mode: "simulated-counterfactual" }, 201);
+          }
 
-        const auth = await routeAuth(request, [vercelOidc(), localDev()]);
-        if (auth instanceof Response) return auth;
+          const auth = yield* Effect.promise(() => routeAuth(request, [vercelOidc(), localDev()]));
+          if (auth instanceof Response) return auth;
 
-        const now = new Date();
-        const address = `fork:${forkSessionId(parent.sessionId, forkRequest, now)}`;
-        const prompt = parent.userPrompts[0] ?? "Continue the task.";
-        const delivery = await from(address).send(
-          forkRequest.promptPrefix ? `${forkRequest.promptPrefix}\n\n${prompt}` : prompt,
-          {
-            auth: null,
-            context: liveForkContext(parent, forkRequest),
-            title: forkRequest.title ?? `Live fork of ${truncate(parent.title, 60)}`,
-          },
-        );
-        // Persist the lineage now; the capture hook fills in the live session's steps as they run.
-        const simulated = buildCounterfactualFork(parent, forkRequest, { sessionId: delivery.sessionId, now });
-        const forkedTrace = await store.saveTrace({
-          ...simulated,
-          title: forkRequest.title ?? `Live fork of “${truncate(parent.title, 60)}” @ step ${simulated.fork?.branchStepIndex ?? 0}`,
-          status: "running",
-          assistantReplies: [],
-          toolCalls: [],
-          spans: [],
-          tokenSeries: [],
-          events: [],
-          totalTokensIn: 0,
-          totalTokensOut: 0,
-          totalDurationMs: 0,
-          codeModeSavedBytes: 0,
-        });
-        return json<ForkResponse>({ forkedTrace, liveDeliveryId: delivery.deliveryId, mode: "live" }, 202);
-      }),
+          const now = new Date();
+          const address = `fork:${forkSessionId(parent.sessionId, forkRequest, now)}`;
+          const prompt = parent.userPrompts[0] ?? "Continue the task.";
+          const delivery = yield* Effect.tryPromise({
+            try: () =>
+              from(address).send(forkRequest.promptPrefix ? `${forkRequest.promptPrefix}\n\n${prompt}` : prompt, {
+                auth: null,
+                context: liveForkContext(parent, forkRequest),
+                title: forkRequest.title ?? `Live fork of ${truncate(parent.title, 60)}`,
+              }),
+            catch: (cause) =>
+              new ForkError({
+                parentSessionId: parent.sessionId,
+                reason: `live session could not start: ${cause instanceof Error ? cause.message : String(cause)}`,
+                cause,
+              }),
+          }).pipe(Effect.withSpan("time-travel.fork.live", { attributes: { parentSessionId: parent.sessionId } }));
+
+          // Persist the lineage now; the capture hook fills in the live session's steps as they run.
+          const simulated = yield* buildCounterfactualForkEffect(parent, forkRequest, {
+            sessionId: delivery.sessionId,
+            now,
+          });
+          const forkedTrace = yield* store.saveTrace({
+            ...simulated,
+            title:
+              forkRequest.title ??
+              `Live fork of “${truncate(parent.title, 60)}” @ step ${simulated.fork?.branchStepIndex ?? 0}`,
+            status: "running",
+            assistantReplies: [],
+            toolCalls: [],
+            spans: [],
+            tokenSeries: [],
+            events: [],
+            totalTokensIn: 0,
+            totalTokensOut: 0,
+            totalDurationMs: 0,
+            codeModeSavedBytes: 0,
+          });
+          return json<ForkResponse>({ forkedTrace, liveDeliveryId: delivery.deliveryId, mode: "live" }, 202);
+        }),
+      ),
     ),
 
     GET(`${BASE}/:sessionId/diff/:forkSessionId`, async (_request, { params }) =>
-      handle(async () => {
-        const store = getTraceStore();
-        await store.seedIfEmpty();
-        const [base, fork] = await Promise.all([
-          store.getTrace(param(params, "sessionId")),
-          store.getTrace(param(params, "forkSessionId")),
-        ]);
-        if (!base) return notFound("trace", param(params, "sessionId"));
-        if (!fork) return notFound("fork", param(params, "forkSessionId"));
-        return json<TrajectoryDiff>(diffTraces(base, fork));
-      }),
+      respond(
+        "diff",
+        Effect.gen(function* () {
+          const store = yield* TraceStoreService;
+          yield* store.seedIfEmpty;
+          const [base, fork] = yield* Effect.all(
+            [
+              store.getTrace(param(params, "sessionId")),
+              store
+                .getTrace(param(params, "forkSessionId"))
+                .pipe(
+                  Effect.catchTag("TraceNotFoundError", (e) =>
+                    Effect.fail(new TraceNotFoundError({ sessionId: e.sessionId, subject: "fork" })),
+                  ),
+                ),
+            ],
+            { concurrency: 2 },
+          );
+          return json<TrajectoryDiff>(yield* diffTracesEffect(base, fork));
+        }),
+      ),
     ),
 
     GET(`${BASE}/:sessionId/export-eval`, async (_request, { params }) =>
-      handle(async () => {
-        const store = getTraceStore();
-        await store.seedIfEmpty();
-        const trace = await store.getTrace(param(params, "sessionId"));
-        if (!trace) return notFound("trace", param(params, "sessionId"));
-        return json<ExportEvalResponse>(generateEvalFromTrace(trace));
-      }),
+      respond(
+        "export-eval",
+        Effect.gen(function* () {
+          const store = yield* TraceStoreService;
+          yield* store.seedIfEmpty;
+          const trace = yield* store.getTrace(param(params, "sessionId"));
+          return json<ExportEvalResponse>(yield* generateEvalEffect(trace));
+        }),
+      ),
     ),
   ],
 });
@@ -157,13 +189,39 @@ function liveForkContext(parent: TraceRecord, request: ForkRequest): string[] {
   return context;
 }
 
-async function handle(work: () => Promise<Response>): Promise<Response> {
-  try {
-    return await work();
-  } catch (error) {
-    console.error("[eve-time-travel] devtools route failed", error);
-    return json({ error: "internal_error", message: error instanceof Error ? error.message : String(error) }, 500);
-  }
+/** Every typed failure a devtools route can produce. */
+type RouteError =
+  | TraceNotFoundError
+  | InvalidSessionIdError
+  | TraceStorageError
+  | ForkError
+  | EvalCodegenError
+  | Schema.SchemaError;
+
+/** A missing trace is a 404, an invalid fork body a 400, and any other typed failure a logged 500. */
+const failureResponse = (error: RouteError): Response =>
+  Match.value(error).pipe(
+    Match.tag("TraceNotFoundError", (e) => notFound(e.subject ?? "trace", e.sessionId)),
+    Match.tag("InvalidSessionIdError", (e) => notFound("trace", e.sessionId)),
+    Match.tag("SchemaError", (e) => json({ error: "invalid_fork_request", issues: formatIssues(e.issue).issues }, 400)),
+    Match.orElse((e) => internalError(e)),
+  );
+
+/** Runs a route program on the mount's runtime; failures and defects become JSON error responses. */
+function respond(route: string, program: Effect.Effect<Response, RouteError, TimeTravelServices>): Promise<Response> {
+  return runTimeTravel(
+    program.pipe(
+      Effect.catch((error) => Effect.sync(() => failureResponse(error))),
+      // Defects (thrown exceptions) keep the old contract: logged, then a 500 with the message.
+      Effect.catchCause((cause) => Effect.sync(() => internalError(Cause.squash(cause)))),
+      Effect.withSpan(`time-travel.devtools.${route}`),
+    ),
+  );
+}
+
+function internalError(error: unknown): Response {
+  console.error("[eve-time-travel] devtools route failed", error);
+  return json({ error: "internal_error", message: error instanceof Error ? error.message : String(error) }, 500);
 }
 
 function json<T>(body: T, status = 200): Response {

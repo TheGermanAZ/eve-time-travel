@@ -1,5 +1,6 @@
+import { Schema } from "effect";
 import { defineWorkflowTool } from "eve/tools";
-import { z } from "zod";
+import { toEveSchema } from "../lib/effect-schema";
 import {
   MITIGATIONS,
   SCENARIO_CLOCK,
@@ -10,6 +11,14 @@ import {
   type ServiceName,
 } from "../lib/scenario-data";
 
+const GatedPatchInput = Schema.Struct({
+  service: Schema.Literals(SERVICES),
+  mitigation: Schema.Literals(MITIGATIONS),
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)).annotate({
+    description: "Evidence from telemetry or logs.",
+  }),
+});
+
 const APPLY_OPTION = "apply";
 const REJECT_OPTION = "reject";
 
@@ -18,17 +27,18 @@ const REJECT_OPTION = "reject";
  * pauses (holding no compute) on a confirmation question, and applies the plan only when a
  * person picks "Apply". The outcome becomes this call's output; `hooks/remediation-ledger.ts`
  * saves it to session state on `call.settled`.
+ *
+ * The input schema is an Effect `Schema`, decoded by eve before the workflow starts. The
+ * `"use workflow"` body itself stays plain and deterministic: it never runs an Effect
+ * runtime or touches Node APIs, because it replays in a sandbox. Side effects live in the
+ * `"use step"` functions below.
  */
 export default defineWorkflowTool({
   description:
     "Propose a production mitigation for a service (rollback, feature flag off, scale out, or " +
     "config patch) and apply it only after a human approves the plan. Always use this tool for " +
     "remediation; never claim a fix is applied unless this tool returns applied: true.",
-  inputSchema: z.object({
-    service: z.enum(SERVICES),
-    mitigation: z.enum(MITIGATIONS),
-    reason: z.string().min(1).max(500).describe("Evidence from telemetry or logs."),
-  }),
+  inputSchema: toEveSchema(GatedPatchInput),
   async execute({ service, mitigation, reason }, ctx) {
     "use workflow";
     const plan = await prepareMitigation(service, mitigation, reason);

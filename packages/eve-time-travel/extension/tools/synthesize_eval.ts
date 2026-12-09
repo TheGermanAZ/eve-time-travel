@@ -1,18 +1,27 @@
+import { Effect, Schema } from "effect";
 import { defineTool } from "eve/tools";
-import { z } from "zod";
-import { generateEvalFromTrace } from "../lib/eval-codegen.js";
-import { getTraceStore } from "../lib/runtime.js";
+import { toEveSchema } from "../lib/effect-schema.js";
+import { generateEvalEffect } from "../lib/eval-codegen.js";
+import { runTimeTravel } from "../lib/runtime.js";
+import { TraceStoreService } from "../lib/store.js";
+
+const SynthesizeEvalInput = Schema.Struct({
+  sessionId: Schema.String.check(Schema.isMinLength(1)).annotate({
+    description: "Trace to turn into an eval; use a fork's id to lock in a fix.",
+  }),
+});
 
 export default defineTool({
   description:
     "Generate an eve regression eval (*.eval.ts using defineEval) from a captured trace: every tool the run called is stubbed with its recorded outcomes, each user prompt becomes a turn, and the final reply is checked for facts grounded in tool outputs. A failed run yields an eval that passes only once the failure is fixed.",
-  inputSchema: z.object({
-    sessionId: z.string().min(1).describe("Trace to turn into an eval; use a fork's id to lock in a fix."),
-  }),
+  inputSchema: toEveSchema(SynthesizeEvalInput),
   async execute({ sessionId }) {
-    const trace = await getTraceStore().getTrace(sessionId);
-    if (!trace) throw new Error(`No trace for session "${sessionId}".`);
-    const result = generateEvalFromTrace(trace);
-    return { ...result, suggestedPath: `evals/time-travel/${result.filename}` };
+    return runTimeTravel(
+      TraceStoreService.use((store) => store.getTrace(sessionId)).pipe(
+        Effect.flatMap(generateEvalEffect),
+        Effect.map((result) => ({ ...result, suggestedPath: `evals/time-travel/${result.filename}` })),
+        Effect.withSpan("time-travel.tool.synthesize_eval", { attributes: { sessionId } }),
+      ),
+    );
   },
 });

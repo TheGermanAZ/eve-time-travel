@@ -1,6 +1,7 @@
+import { Schema } from "effect";
 import { defineTool } from "eve/tools";
-import { z } from "zod";
-import { remediationLedger } from "../lib/remediation-ledger";
+import { toEveSchema } from "../lib/effect-schema";
+import { RemediationLedgerService, remediationRuntime } from "../lib/remediation-ledger";
 import { SERVICES, profileOf } from "../lib/scenario-data";
 
 /**
@@ -14,7 +15,8 @@ export default defineTool({
     "Describe the demo environment: services with owners and versions, the failure modes " +
     "(flaky: true, bloated: true) every triage tool accepts, and remediations applied so far " +
     "in this session.",
-  inputSchema: z.object({}),
+  // No input. `Schema.Struct({})` would emit a non-object JSON Schema, so accept any object.
+  inputSchema: toEveSchema(Schema.Record(Schema.String, Schema.Unknown)),
   async execute() {
     return {
       services: SERVICES.map((name) => {
@@ -35,7 +37,7 @@ export default defineTool({
           "Pass bloated: true to return thousands of rows and spike the context window. " +
           "Compare with the same request run through `workflow` Code Mode.",
       },
-      remediations: remediationLedger.get(),
+      remediations: remediationRuntime.runSync(RemediationLedgerService.use((ledger) => ledger.list)),
     };
   },
 });

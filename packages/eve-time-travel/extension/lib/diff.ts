@@ -1,3 +1,4 @@
+import { Effect, Match } from "effect";
 import type { StepDiffEntry, TraceRecord, TraceToolCall, TrajectoryDiff } from "./contracts.js";
 import { previewOf, safeStringify } from "./trace-builder.js";
 
@@ -74,6 +75,13 @@ export function diffTraces(base: TraceRecord, fork: TraceRecord): TrajectoryDiff
   };
 }
 
+/** {@link diffTraces} as a traced Effect (`time-travel.diff` span). */
+export const diffTracesEffect = (base: TraceRecord, fork: TraceRecord): Effect.Effect<TrajectoryDiff> =>
+  Effect.sync(() => diffTraces(base, fork)).pipe(
+    Effect.tap((diff) => Effect.annotateCurrentSpan({ firstDivergentStep: diff.firstDivergentStep ?? -1, steps: diff.steps.length })),
+    Effect.withSpan("time-travel.diff", { attributes: { baseSessionId: base.sessionId, forkSessionId: fork.sessionId } }),
+  );
+
 function totalTokens(trace: TraceRecord): number {
   return trace.totalTokensIn + trace.totalTokensOut;
 }
@@ -125,10 +133,11 @@ function soloEntry(trace: TraceRecord, call: TraceToolCall, status: "added" | "r
       : { forkTool: call.name, ...optional("forkOutputPreview", previewOf(call)) }),
     tokenDelta: status === "added" ? tokens : -tokens,
     durationDeltaMs: status === "added" ? duration : -duration,
-    summary:
-      status === "added"
-        ? `Fork adds ${call.name} (${call.status})`
-        : `Fork skips ${call.name}${call.status === "failed" ? " (failed in base)" : ""}`,
+    summary: Match.value(status).pipe(
+      Match.when("added", () => `Fork adds ${call.name} (${call.status})`),
+      Match.when("removed", () => `Fork skips ${call.name}${call.status === "failed" ? " (failed in base)" : ""}`),
+      Match.exhaustive,
+    ),
   };
 }
 

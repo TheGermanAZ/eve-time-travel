@@ -89,14 +89,44 @@ channel and the UI:
 | `GET` | `/eve/v1/time-travel/traces/:id/diff/:forkId` | `TrajectoryDiff` |
 | `GET` | `/eve/v1/time-travel/traces/:id/export-eval` | `ExportEvalResponse`: `filename`, `code`, `stubCount` |
 
+## Built on Effect v4
+
+The extension and the showcase run on [Effect](https://effect.website) `4.2.1`. There's no zod anywhere:
+every schema is an Effect `Schema`, and storage, locking, and errors are typed Effect services.
+
+| Effect piece | Where it's used |
+| --- | --- |
+| **`Schema`** | `lib/contracts.ts` defines each wire DTO (`TraceRecord`, `ForkRequest`, `TrajectoryDiff`, …) once as a schema; the exported interfaces derive from it (`interface TraceRecord extends Schema.Schema.Type<typeof TraceRecordSchema> {}`). Stored traces are decoded with `Schema.decodeUnknownEffect(TraceRecordJsonSchema)` on every read, so a corrupt or wrong-shaped file is skipped with a warning instead of reaching the UI. The devtools fork route decodes its body the same way and returns `400 invalid_fork_request` with Standard Schema issues. |
+| **eve schema bridge** | `toEveSchema(schema)` = `Schema.toStandardJSONSchemaV1(Schema.toStandardSchemaV1(schema))`. eve validates (and applies `withDecodingDefaultKey` defaults) through Effect, infers `execute`'s input type, and sends the generated JSON Schema to the model. Used by every `defineTool`, the `gated_patch` `defineWorkflowTool`, and (as `Schema.toStandardSchemaV1(ExtensionConfigSchema)`) `defineExtension({ config })`. |
+| **`Context.Service` + `Layer`** | `TraceBackend` has two implementations: `VercelBlobTraceBackendLive` and `LocalFsTraceBackendLive`. `TraceStoreService` adds redaction, sorting, and pruning on top (`TraceStoreLayer(options)` picks the backend). The showcase's `RemediationLedgerService` wraps eve session state. |
+| **`ManagedRuntime`** | `lib/runtime.ts` keeps one runtime per bound `extension.config` that provides `TraceStoreService` + `SessionLockService`. Tools, the capture hook, and the devtools channel run their programs on it. `createTraceStore()` / `getTraceStore()` remain as promise facades for non-Effect callers. |
+| **`Semaphore`** | `SessionLockService` gives each session a single-permit semaphore (reference-counted and dropped when idle), so concurrent hook events for one session never lose each other's trace updates. |
+| **`Graph`** | `buildForkGraph(traces)` builds a `Graph.directed` fork lineage (parent → fork edges labeled with the branch step). `listForks`, `forksOf`, and `forkLineage` read it. |
+| **`Schedule` + `Effect.retry`** | Blob calls retry transient failures twice with exponential backoff (`Schedule.max([Schedule.exponential("100 millis"), Schedule.recurs(2)])`). Auth, not-found, and other permanent errors aren't retried. |
+| **`Config` + `Redacted`** | `BLOB_READ_WRITE_TOKEN` is read with `Config.Redacted` and only unwrapped at the SDK call. `redactValue` also replaces any `Redacted` value found in a trace, whatever its key. |
+| **`Data.TaggedError`** | `TraceNotFoundError`, `InvalidSessionIdError`, `BlobStorageError`, `LocalFsStorageError`, `TraceDecodeError`, `ForkError`, `EvalCodegenError` (`lib/errors.ts`). Callers recover with `Effect.catchTag`; the channel maps them to 404/400/500 with `Match.tag`. Each has a readable `message`, which is what eve shows the model when a tool fails. |
+| **`Effect.withSpan`** | Store operations (`time-travel.store.*`), Blob calls (`time-travel.blob.*`), fork, diff, diagnose, eval codegen, capture, and every devtools route run inside spans. |
+| **`TextDiff`** | The UI's reply diff uses an exact word-level LCS for normal replies and Effect's bounded `TextDiff` (Myers, `maxEdits`) for very long ones. |
+| **`effect/http`** | The browser client (`app/_lib/api.ts`) uses `FetchHttpClient` with browser-local response schemas. It only uses `import type` from `eve-time-travel/contracts`: the built contracts module carries Node shims that must stay out of the client bundle. |
+| **`@effect/vitest`** | Tests use `it.effect` (scoped, `TestClock`, `TestConsole`), scoped temp directories via `Effect.acquireRelease`, and `Effect.flip`/`Effect.catchTag` to assert typed failures. |
+
+Two v4 details that shaped the code:
+
+- Effect's default `ConfigProvider` reads `process.env` once, on the first lookup in the process.
+  The store reads its env vars (`BLOB_READ_WRITE_TOKEN`, `EVE_TIME_TRAVEL_DATA_DIR`,
+  `EVE_TIME_TRAVEL_BLOB_ACCESS`) from a fresh snapshot each time it builds a backend.
+- `"use workflow"` bodies (`gated_patch`) never run an Effect runtime or import `node:*`. They replay
+  deterministically in a sandbox, so all Effect work happens in tools, hooks, and `"use step"` code.
+
 ## Vercel platform capabilities
 
 | Platform piece | How eve-time-travel uses it |
 | --- | --- |
-| **eve Extension** | Ships as one npm package (`eve extension build`). The mount filename becomes the namespace (`time_travel__debugger`, `time_travel__inspect_trace`, …), so any agent adopts it with one file. Config is validated with zod at the mount site. |
+| **eve Extension** | Ships as one npm package (`eve extension build`). The mount filename becomes the namespace (`time_travel__debugger`, `time_travel__inspect_trace`, …), so any agent adopts it with one file. Config is an Effect `Schema` with decoding defaults, passed as a Standard Schema and validated synchronously at the mount site. |
 | **AI Gateway + `auto()`** | The agent's models resolve through the AI Gateway. Live forks swap `modelOverride` per branch without new credentials, and `auto()` routing lets the base agent pick a model while forks pin one for comparison. |
 | **Vercel Workflow** | Turns run durably: a session paused on a `ctx.ask` approval or a crashed step resumes from its event log. The capture hook reads that same log, so traces survive restarts and include paused and approval spans. |
-| **Vercel Blob** | With `BLOB_READ_WRITE_TOKEN` set, `storage: "auto"` persists traces to private blobs under `eve-time-travel/traces/`. Locally it falls back to JSON files in `.data/time-travel/` with atomic temp-file + rename writes. The inspector shows which backend is live. |
+| **Vercel Blob** | With `BLOB_READ_WRITE_TOKEN` set, `storage: "auto"` persists traces to private blobs under `eve-time-travel/traces/` (`put`, `get`, `head`, `list`, `del`). If the store is public-only, it falls back to public access once. Transient failures retry with backoff. Locally it falls back to JSON files in `.data/time-travel/` with atomic temp-file + rename writes. The inspector shows which backend is live. |
+| **Vercel OIDC** | Live forks start a real agent session, so `POST …/fork` with `executeLive` requires `vercelOidc()` (or `localDev()` in development) through `routeAuth`. |
 | **Vercel Agent Runs** | Deployed sessions show up in the project's Agent Runs view. eve-time-travel adds what that view doesn't have: forking a run at a step and diffing the trajectories. |
 | **Code Mode** | The `workflow` tool runs one JavaScript program in a QuickJS VM that calls tools in memory. Traces record `bytesSavedInVm` per call, and the token curve marks how much context Code Mode kept out of the window. |
 | **`eve eval`** | Exported `*.eval.ts` files drop into `apps/showcase/evals/` and run with `pnpm eval`. They're deterministic because every tool is stubbed with its recorded outcomes. |
@@ -112,8 +142,9 @@ channel and the UI:
 │   │   ├── channels/devtools.ts  # /eve/v1/time-travel/* HTTP routes
 │   │   ├── subagents/debugger/   # time_travel__debugger
 │   │   ├── tools/                # inspect_trace, diff_runs, synthesize_eval
-│   │   └── lib/                  # contracts, store, fork, diff, eval-codegen
-│   └── tests/                    # Vitest: store, diff, eval-codegen
+│   │   └── lib/                  # contracts (Schema), store (Layers), runtime (ManagedRuntime),
+│   │                             # errors, effect-schema, fork, diff, diagnose, eval-codegen
+│   └── tests/                    # @effect/vitest: store, runtime, contracts, diff, eval-codegen
 └── apps/showcase/                # demo: eve agent + Next.js 16 DevTools UI
     ├── agent/                    # triage agent, tools, extension mount
     ├── app/                      # App Router UI (Tailwind v4)
@@ -147,10 +178,12 @@ Useful scripts (run them from the repo root):
 | Command | What it does |
 | --- | --- |
 | `pnpm dev` | Build the extension and run the showcase (UI + agent) |
-| `pnpm test` | Vitest suite for the extension (`store`, `diff`, `eval-codegen`) |
+| `pnpm test` | `@effect/vitest` suite for the extension (`store`, `runtime`, `contracts`, `diff`, `eval-codegen`) |
 | `pnpm typecheck` | Typecheck the extension and the showcase |
 | `pnpm eval` | Run `eve eval` against `apps/showcase/evals/` |
 | `pnpm build` | Build the extension, the agent (`eve build`), and Next.js |
+| `pnpm --filter eve-time-travel build` | Build only the extension (`eve extension build`) into `packages/eve-time-travel/dist` |
+| `pnpm --filter showcase exec eve info` | Check that the agent, its tools, and the extension mount resolve |
 
 ### Configuration
 
@@ -220,8 +253,12 @@ app's auth before you expose traces publicly.
 pnpm test
 ```
 
-Each test creates its own `mkdtemp` directory, so stores never share state, and Blob env vars are
-stubbed out so the suite never touches the network. `eval-codegen.test.ts` goes beyond string
+Tests use `@effect/vitest`. Store tests build a real `TraceStoreService` over a scoped `mkdtemp`
+directory (`Effect.acquireRelease`, removed when the test's scope closes), so stores never share
+state. Blob env vars are stubbed out so the suite never touches the network. Typed failures are
+asserted with `Effect.flip` and `Effect.catchTag`. `runtime.test.ts` proves `SessionLockService`
+serializes one session's work with a `Deferred` gate rather than sleeps, which matters because
+`it.effect` runs on the `TestClock`. `eval-codegen.test.ts` goes beyond string
 matching: it loads the generated `*.eval.ts` with fake `defineEval`/`includes` imports and runs
 `test(t)` against a recording harness. That checks the stubs, the `calledTool` counts, and the
 grounded-fact checks actually execute.

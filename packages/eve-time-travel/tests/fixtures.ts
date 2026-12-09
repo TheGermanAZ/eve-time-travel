@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Effect, type Scope } from "effect";
 import type { SpanStatus, TraceRecord, TraceToolCall } from "../extension/lib/contracts";
 
 let counter = 0;
@@ -103,3 +104,13 @@ export async function tempDir(prefix = "eve-time-travel-test-"): Promise<{
   const dir = await mkdtemp(path.join(tmpdir(), prefix));
   return { dir, cleanup: () => rm(dir, { recursive: true, force: true }) };
 }
+
+/**
+ * A fresh temp directory as a scoped resource: created on acquire, removed when the
+ * test's scope closes (`it.effect` provides the scope), whether the test passed or not.
+ */
+export const tempDirScoped = (prefix = "eve-time-travel-test-"): Effect.Effect<string, never, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.promise(() => mkdtemp(path.join(tmpdir(), prefix))),
+    (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
+  );

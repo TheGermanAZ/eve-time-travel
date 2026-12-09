@@ -1,3 +1,4 @@
+import { Effect, Match, Order } from "effect";
 import type { TraceRecord } from "./contracts.js";
 import { previewOf, safeStringify } from "./trace-builder.js";
 
@@ -35,7 +36,10 @@ export function diagnoseTrace(trace: TraceRecord): TraceFinding[] {
       const failures = run.filter((c) => c.status === "failed").length;
       findings.push({
         kind: "loop",
-        severity: j - i >= 3 ? "high" : "medium",
+        severity: Match.value(j - i).pipe(
+          Match.when((runLength) => runLength >= 3, () => "high" as const),
+          Match.orElse(() => "medium" as const),
+        ),
         stepIndexes: run.map((c) => c.stepIndex),
         message: `${calls[i]!.name} was called ${j - i}× in a row with identical input (${failures} failed).`,
         suggestedFork: {
@@ -113,9 +117,23 @@ export function diagnoseTrace(trace: TraceRecord): TraceFinding[] {
     });
   }
 
-  const rank = { high: 0, medium: 1, low: 2 } as const;
-  return findings.sort((a, b) => rank[a.severity] - rank[b.severity] || (a.stepIndexes[0] ?? 0) - (b.stepIndexes[0] ?? 0));
+  return findings.sort(BY_SEVERITY_THEN_STEP);
 }
+
+const SEVERITY_RANK = { high: 0, medium: 1, low: 2 } as const;
+
+/** Most severe first, then earliest step first. */
+const BY_SEVERITY_THEN_STEP: Order.Order<TraceFinding> = Order.combine(
+  Order.mapInput(Order.Number, (f: TraceFinding) => SEVERITY_RANK[f.severity]),
+  Order.mapInput(Order.Number, (f: TraceFinding) => f.stepIndexes[0] ?? 0),
+);
+
+/** {@link summarizeTrace} as a traced Effect (`time-travel.diagnose` span). */
+export const summarizeTraceEffect = (trace: TraceRecord, options: { readonly previewChars?: number } = {}) =>
+  Effect.sync(() => summarizeTrace(trace, options)).pipe(
+    Effect.tap((summary) => Effect.annotateCurrentSpan({ findings: summary.findings.length })),
+    Effect.withSpan("time-travel.diagnose", { attributes: { sessionId: trace.sessionId } }),
+  );
 
 /** A model-sized view of a trace: metadata, one line per step, and findings. */
 export function summarizeTrace(trace: TraceRecord, options: { readonly previewChars?: number } = {}) {

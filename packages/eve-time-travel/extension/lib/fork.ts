@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { Effect } from "effect";
 import type { ForkRequest, TraceForkLineage, TraceRecord, TraceToolCall } from "./contracts.js";
+import { ForkError } from "./errors.js";
 import { buildTrace, jsonBytes, previewOf, stepFromCall, truncate, type StepInput } from "./trace-builder.js";
 
 export interface CounterfactualOptions {
@@ -146,6 +148,29 @@ export function buildCounterfactualFork(
     fork: lineage,
   });
 }
+
+/**
+ * {@link buildCounterfactualFork} as a traced Effect (`time-travel.fork` span).
+ * A request the simulator can't apply fails with a typed {@link ForkError}.
+ */
+export const buildCounterfactualForkEffect = (
+  parent: TraceRecord,
+  request: ForkRequest,
+  options: CounterfactualOptions = {},
+): Effect.Effect<TraceRecord, ForkError> =>
+  Effect.try({
+    try: () => buildCounterfactualFork(parent, request, options),
+    catch: (cause) =>
+      new ForkError({
+        parentSessionId: parent.sessionId,
+        reason: cause instanceof Error ? cause.message : String(cause),
+        cause,
+      }),
+  }).pipe(
+    Effect.withSpan("time-travel.fork", {
+      attributes: { parentSessionId: parent.sessionId, branchStepIndex: request.branchStepIndex, simulated: true },
+    }),
+  );
 
 /** A unique, readable fork id: `<parent>--fork-<hash>`. */
 export function forkSessionId(parentSessionId: string, request: ForkRequest, now: Date): string {

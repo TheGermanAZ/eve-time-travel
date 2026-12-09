@@ -1,4 +1,6 @@
+import { Effect } from "effect";
 import type { ExportEvalResponse, TraceRecord, TraceToolCall } from "./contracts.js";
+import { EvalCodegenError } from "./errors.js";
 import { safeStringify } from "./trace-builder.js";
 
 /** Model-side context overflows surface on calls but aren't tool behavior, so they're never stubbed. */
@@ -276,3 +278,13 @@ function slugify(text: string): string {
     .replace(/-+$/g, "");
   return slug || "time-travel-trace";
 }
+
+/** {@link generateEvalFromTrace} as a traced Effect (`time-travel.eval-codegen` span) with a typed failure. */
+export const generateEvalEffect = (trace: TraceRecord): Effect.Effect<ExportEvalResponse, EvalCodegenError> =>
+  Effect.try({
+    try: () => generateEvalFromTrace(trace),
+    catch: (cause) => new EvalCodegenError({ sessionId: trace.sessionId, cause }),
+  }).pipe(
+    Effect.tap((result) => Effect.annotateCurrentSpan({ filename: result.filename, stubCount: result.stubCount })),
+    Effect.withSpan("time-travel.eval-codegen", { attributes: { sessionId: trace.sessionId } }),
+  );

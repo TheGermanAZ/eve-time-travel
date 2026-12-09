@@ -34,9 +34,10 @@
   },
   "dependencies": {
     "@vercel/blob": "^2.9.0",
-    "zod": "4.6.7"
+    "effect": "^4.2.1"
   },
   "devDependencies": {
+    "@effect/vitest": "^4.2.1",
     "@types/node": "26.x",
     "eve": "1.10.0",
     "typescript": "7.0.2",
