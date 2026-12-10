@@ -8,16 +8,14 @@ import {
   Brain,
   Check,
   CircleStop,
-  FlaskConical,
   Layers,
-  MessagesSquare,
   Plus,
   RotateCcwClock,
   SendHorizontal,
   ShieldCheck,
-  Sparkles,
   TriangleExclamationPoint,
   Wrench,
+  X,
   Zap,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
@@ -64,7 +62,6 @@ export interface Scenario {
   readonly id: string;
   readonly label: string;
   readonly hint: string;
-  readonly icon: React.ReactNode;
   readonly prompt: string;
 }
 
@@ -73,7 +70,6 @@ export const SCENARIOS: readonly Scenario[] = [
     id: "healthy-check",
     label: "Healthy check",
     hint: "checkout-api baseline",
-    icon: <Check className="size-3.5" />,
     prompt:
       "[scenario:healthy-check] Run a healthy check on checkout-api: call fetch_service_telemetry and check_release_health for it, then give me the release verdict with the numbers you used.",
   },
@@ -81,7 +77,6 @@ export const SCENARIOS: readonly Scenario[] = [
     id: "flaky-api",
     label: "Flaky API 503",
     hint: "payments-worker upstream",
-    icon: <TriangleExclamationPoint className="size-3.5" />,
     prompt:
       "[scenario:flaky-api] Simulate a flaky upstream: call query_error_logs for payments-worker with flaky: true. Report the failure plainly and tell me which step I should fork in Time Travel.",
   },
@@ -89,7 +84,6 @@ export const SCENARIOS: readonly Scenario[] = [
     id: "context-bloat",
     label: "Context bloat + Code Mode",
     hint: "QuickJS VM savings",
-    icon: <Layers className="size-3.5" />,
     prompt:
       "[scenario:context-bloat] Context bloat + Code Mode compare: first call fetch_service_telemetry for edge-gateway with bloated: true directly, then use workflow (Code Mode) to fetch bloated telemetry and error logs for all five services, filter inside the program, and return only the top 3 hotspots by error rate. Compare how much context each approach used.",
   },
@@ -97,7 +91,6 @@ export const SCENARIOS: readonly Scenario[] = [
     id: "gated-patch",
     label: "Gated patch",
     hint: "gated_patch approval",
-    icon: <ShieldCheck className="size-3.5" />,
     prompt:
       "[scenario:gated-patch] checkout-api is burning its error budget. Find the cause with telemetry and logs, then propose the least risky mitigation through gated_patch and wait for my approval.",
   },
@@ -108,6 +101,7 @@ export function AgentPane({
   onNewSession,
   onInspectTurn,
   briefing,
+  onClose,
 }: {
   readonly agent: UseEveAgentReturn;
   readonly onNewSession: () => void;
@@ -115,6 +109,8 @@ export function AgentPane({
   readonly onInspectTurn?: () => void;
   /** The generative Trace and Diff Briefing for the trace on the instrument. */
   readonly briefing?: ReactNode;
+  /** Closes the sheet the pane lives in. */
+  readonly onClose?: () => void;
 }) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -166,13 +162,13 @@ export function AgentPane({
   const errorText = localError ?? (agent.error ? agent.error.message : null);
 
   return (
-    <section className="tt-sheet flex h-full min-h-0 flex-col overflow-hidden rounded-xl" aria-label="Live agent session">
+    <section className="flex h-full min-h-0 flex-col overflow-hidden bg-sheet" aria-label="Live agent session">
       <SectionHeader
-        icon={<Bot className="size-4" aria-hidden />}
         title="Live session"
         meta={sessionId ? shortId(sessionId) : "no session yet"}
         actions={
           <>
+            {sessionId ? (
             <Context usedTokens={usedTokens} maxTokens={CONTEXT_BUDGET_TOKENS} usage={sessionUsage}>
               <ContextTrigger size="sm" className="h-8 gap-1.5 px-2 font-mono text-[12px]" />
               <ContextContent align="end">
@@ -190,6 +186,7 @@ export function AgentPane({
                 </ContextContentFooter>
               </ContextContent>
             </Context>
+            ) : null}
             {turn ? (
               <Button
                 size="sm"
@@ -203,20 +200,23 @@ export function AgentPane({
               </Button>
             ) : null}
             <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" aria-hidden />} onClick={onNewSession}>
-              New session
+              <span className="max-[480px]:sr-only">New session</span>
             </Button>
+            {onClose ? (
+              <Button size="sm" variant="ghost" aria-label="Close the session" icon={<X className="size-3.5" aria-hidden />} onClick={onClose} />
+            ) : null}
           </>
         }
       />
 
-      <div className="border-b border-hair px-3 py-3">
-        <h3 id="tt-scenario-label" className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-ink-muted">
-          <FlaskConical className="size-3.5" aria-hidden /> Run a scenario
+      <div className="border-b border-hair px-5 py-3">
+        <h3 id="tt-scenario-label" className="mb-2 flex items-center gap-1.5 text-[13px] font-normal text-ink-muted">
+          Run a scenario
         </h3>
           <div
             role="group"
             aria-labelledby="tt-scenario-label"
-            className="tt-well grid w-full grid-cols-2 gap-1 rounded-[10px] p-1"
+            className="-mx-2 grid grid-cols-2 gap-1"
           >
             {SCENARIOS.map((scenario) => {
               const pressed = lastScenario === scenario.id;
@@ -230,18 +230,15 @@ export function AgentPane({
                   onClick={() => runScenario(scenario)}
                   variant="ghost"
                   className={cx(
-                    "h-auto min-w-0 justify-start gap-2 rounded-[7px] border-0 px-2 py-2 text-left whitespace-normal shadow-none",
+                    "h-auto min-w-0 justify-start gap-2 rounded-[3px] border-0 px-2 py-2 text-left whitespace-normal shadow-none",
                     pressed
-                      ? "bg-ink text-sheet shadow-[0_1px_2px_rgb(26_27_24/0.3)] hover:bg-ink hover:text-sheet"
-                      : "bg-transparent text-ink hover:bg-sheet/70 hover:text-ink",
+                      ? "bg-accent-tint text-orange hover:bg-accent-tint hover:text-orange"
+                      : "bg-transparent text-ink hover:bg-sheet hover:text-ink",
                   )}
                 >
-                  <span className="mt-0.5 self-start" aria-hidden>
-                    {scenario.icon}
-                  </span>
                   <span className="min-w-0">
-                    <span className="block text-[13.5px] leading-tight font-medium">{scenario.label}</span>
-                    <span className={cx("block truncate font-mono text-[11.5px] font-normal", pressed ? "text-r-ink" : "text-ink-muted")}>
+                    <span className="block text-[13.5px] leading-tight font-normal">{scenario.label}</span>
+                    <span className="block truncate font-mono text-[11.5px] font-normal text-ink-muted">
                       {scenario.hint}
                     </span>
                   </span>
@@ -252,11 +249,11 @@ export function AgentPane({
       </div>
 
       {briefing ? (
-        <div className="flex border-b border-hair bg-stage" role="tablist" aria-label="Session views">
-          <ViewTab selected={view === "session"} onSelect={() => setView("session")} icon={<MessagesSquare className="size-[15px]" aria-hidden />}>
+        <div className="flex gap-6 border-b border-hair px-5" role="tablist" aria-label="Session views">
+          <ViewTab selected={view === "session"} onSelect={() => setView("session")}>
             Conversation
           </ViewTab>
-          <ViewTab selected={view === "briefing"} onSelect={() => setView("briefing")} icon={<Sparkles className="size-[15px]" aria-hidden />}>
+          <ViewTab selected={view === "briefing"} onSelect={() => setView("briefing")}>
             Trace and diff briefing
           </ViewTab>
         </div>
@@ -279,11 +276,6 @@ export function AgentPane({
               ) : (
                 <ConversationEmptyState
                   className="min-h-[32vh]"
-                  icon={
-                    <div className="tt-well flex size-14 items-center justify-center rounded-xl">
-                      <Bot className="size-6 text-ink-muted" aria-hidden />
-                    </div>
-                  }
                   title="Start a live session"
                   description={
                     <span className="mx-auto block max-w-xs text-[13.5px] leading-relaxed text-ink-muted">
@@ -357,12 +349,10 @@ export function AgentPane({
 function ViewTab({
   selected,
   onSelect,
-  icon,
   children,
 }: {
   readonly selected: boolean;
   readonly onSelect: () => void;
-  readonly icon: ReactNode;
   readonly children: ReactNode;
 }) {
   return (
@@ -373,11 +363,10 @@ function ViewTab({
       data-selected={selected ? "" : undefined}
       onClick={onSelect}
       className={cx(
-        "tt-tab inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 border-r border-hair px-2 py-2.5 text-[13.5px] whitespace-nowrap last:border-r-0",
-        selected ? "bg-sheet font-semibold text-ink" : "bg-transparent font-medium text-ink-muted hover:text-ink",
+        "tt-tab -mb-px inline-flex min-w-0 items-center border-b-2 py-2.5 text-[14px] font-normal whitespace-nowrap transition-colors",
+        selected ? "border-[var(--taste-accent)] text-ink" : "border-transparent text-ink-muted hover:text-ink",
       )}
     >
-      {icon}
       {children}
     </button>
   );
@@ -541,7 +530,7 @@ function MessageView({
   }
   return (
     <Message from="assistant" className="max-w-full flex-row gap-2.5">
-      <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border border-hair bg-stage">
+      <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded border border-hair bg-stage">
         <Bot className="size-3.5 text-ink-muted" aria-hidden />
       </div>
       <MessageContent className="min-w-0 flex-1 gap-2">
@@ -582,7 +571,7 @@ function PartView({
         <Reasoning
           isStreaming={part.state === "streaming"}
           defaultOpen={part.state === "streaming"}
-          className="mb-0 rounded-lg border border-hair bg-stage px-2.5 py-1.5"
+          className="mb-0 rounded border border-hair bg-stage px-2.5 py-1.5"
         >
           <ReasoningTrigger className="font-mono text-[12px] text-ink-muted hover:text-ink" />
           <ReasoningContent className="mt-2 text-[13px] leading-relaxed text-ink-muted">{part.text}</ReasoningContent>
@@ -622,7 +611,7 @@ function TextPart({ text, streaming }: { readonly text: string; readonly streami
             );
           case "spec":
             return (
-              <div key={index} className="rounded-lg border border-hair bg-stage p-3">
+              <div key={index} className="rounded border border-hair bg-stage p-3">
                 <GenUiRenderer spec={segment.spec} />
               </div>
             );
@@ -634,7 +623,7 @@ function TextPart({ text, streaming }: { readonly text: string; readonly streami
             );
           case "invalid":
             return (
-              <details key={index} className="rounded-lg border border-ruby/40 bg-[#fbeef0] px-3 py-2 text-[13px]">
+              <details key={index} className="rounded border border-ruby/40 bg-[#fff5f7] px-3 py-2 text-[13px]">
                 <summary className="cursor-pointer font-mono text-[12px] text-ruby">
                   json-render block didn't validate
                 </summary>
@@ -762,10 +751,10 @@ function ApprovalView({
       state={state}
       className={cx(
         "border px-3 py-2.5",
-        settled ? "border-hair bg-stage" : "border-orange/60 bg-[#fbf1ea]",
+        settled ? "border-hair bg-stage" : "border-[#b9b9f9] bg-accent-tint",
       )}
     >
-      <div className="col-span-2 flex items-center gap-1.5 font-mono text-[12px] font-semibold text-orange-t">
+      <div className="col-span-2 flex items-center gap-1.5 font-mono text-[12px] font-normal text-orange-t">
         <ShieldCheck className="size-3" />
         {request.title ?? "Approval required (ctx.ask)"}
         {!settled && interaction.answer !== undefined ? (
@@ -848,8 +837,8 @@ function InteractionView({
   if (request.kind === "sign-in") {
     const signIn = request.signIn;
     return (
-      <div className="rounded-lg border border-orange/60 bg-[#fbf1ea] px-3 py-2 text-[13px]">
-        <div className="font-semibold text-ink">Sign in to {signIn?.displayName ?? signIn?.name ?? "continue"}</div>
+      <div className="rounded border border-[#b9b9f9] bg-accent-tint px-3 py-2 text-[13px]">
+        <div className="font-normal text-ink">Sign in to {signIn?.displayName ?? signIn?.name ?? "continue"}</div>
         <p className="mt-1 text-ink-muted">{signIn?.instructions ?? request.prompt}</p>
         {signIn?.userCode ? <code className="mt-1 block font-mono text-ink">{signIn.userCode}</code> : null}
         {signIn?.url && !settled ? (
@@ -857,7 +846,7 @@ function InteractionView({
             href={signIn.url}
             target="_blank"
             rel="noreferrer"
-            className="mt-2 inline-flex h-8 items-center rounded-lg border border-ink bg-ink px-3 font-semibold text-sheet hover:bg-[#2e2f2a]"
+            className="mt-2 inline-flex h-8 items-center rounded border border-orange bg-orange px-3 font-normal text-white hover:bg-orange-t"
           >
             Open sign-in
           </a>
@@ -871,12 +860,12 @@ function InteractionView({
     <fieldset
       disabled={disabled || settled}
       className={cx(
-        "rounded-md border px-3 py-2.5",
-        settled ? "border-hair bg-stage" : "border-orange/60 bg-[#fbf1ea]",
+        "rounded border px-3 py-2.5",
+        settled ? "border-hair bg-stage" : "border-[#b9b9f9] bg-accent-tint",
       )}
     >
       <legend className="sr-only">{request.kind === "approval" ? "Approval required" : "Question"}</legend>
-      <div className="flex items-center gap-1.5 font-mono text-[12px] font-semibold text-orange-t">
+      <div className="flex items-center gap-1.5 font-mono text-[12px] font-normal text-orange-t">
         <ShieldCheck className="size-3" />
         {request.title ?? (request.kind === "approval" ? "Approval required (ctx.ask)" : "Question (ctx.ask)")}
         {settled ? (
@@ -932,7 +921,7 @@ function InteractionView({
             onChange={(event) => setFreeform(event.target.value)}
             placeholder="Type an answer…"
             aria-label="Free-text answer"
-            className="h-8 flex-1 rounded-md border border-rule bg-white px-2 text-[13px] text-ink"
+            className="h-8 flex-1 rounded border border-rule bg-white px-2 text-[13px] text-ink"
           />
           <Button size="sm" type="submit" loading={submitting === "__text"} disabled={!freeform.trim() || submitting !== null}>
             Answer

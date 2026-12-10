@@ -1,10 +1,15 @@
-import type { SpanKind, SpanStatus, TraceRecord } from "eve-time-travel/contracts";
+import type { TraceRecord } from "eve-time-travel/contracts";
 
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 const full = new Intl.NumberFormat("en-US");
 
 export function formatTokens(value: number): string {
   return Math.abs(value) >= 10_000 ? compact.format(value) : full.format(value);
+}
+
+/** Always compact: 200K, 1.5M. For axis labels. */
+export function compactTokens(value: number): string {
+  return compact.format(value);
 }
 
 export function formatSigned(value: number, format: (n: number) => string = formatTokens): string {
@@ -65,25 +70,6 @@ export function prettyJson(value: unknown): string {
     return String(value);
   }
 }
-
-export const STATUS_STYLES: Record<SpanStatus, { dot: string; text: string; label: string }> = {
-  running: { dot: "bg-orange motion-safe:animate-pulse", text: "text-orange-t", label: "running" },
-  completed: { dot: "bg-teal", text: "text-teal", label: "completed" },
-  failed: { dot: "bg-ruby", text: "text-ruby", label: "failed" },
-  paused: { dot: "bg-orange", text: "text-orange-t", label: "paused" },
-  cancelled: { dot: "bg-ink-faint", text: "text-ink-muted", label: "cancelled" },
-};
-
-export const KIND_STYLES: Record<SpanKind, { bar: string; chip: string; label: string }> = {
-  session: { bar: "bg-ink-faint", chip: "border-rule text-ink-muted", label: "session" },
-  turn: { bar: "bg-ink-faint", chip: "border-rule text-ink-muted", label: "turn" },
-  model: { bar: "bg-ink", chip: "border-ink/40 text-ink", label: "model" },
-  tool: { bar: "bg-teal", chip: "border-teal/50 text-teal", label: "tool" },
-  "code-mode": { bar: "bg-olive", chip: "border-olive/50 text-olive", label: "code mode" },
-  workflow: { bar: "bg-olive", chip: "border-olive/50 text-olive", label: "workflow" },
-  approval: { bar: "bg-orange", chip: "border-orange/50 text-orange-t", label: "approval" },
-  subagent: { bar: "bg-ink-muted", chip: "border-ink-muted/50 text-ink-muted", label: "subagent" },
-};
 
 /**
  * The debugger subagent as eve names it: the extension's `subagents/debugger/` prefixed with the

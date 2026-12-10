@@ -1,19 +1,17 @@
 "use client";
 
-import { activeTurn } from "eve/events";
-import { useEveAgent } from "eve/react";
 import { createAgent, registerTools } from "@ui-sdk/react/agent";
+import { activeTurn, activity } from "eve/events";
+import { useEveAgent } from "eve/react";
 import type { TraceRecord } from "eve-time-travel/contracts";
-import { Cloud, HardDrive, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { errorMessage } from "../_lib/api";
-import { DEBUGGER_SUBAGENT, formatRelative, shortId } from "../_lib/format";
+import { DEBUGGER_SUBAGENT } from "../_lib/format";
 import { useInvalidateTraces, useTracesQuery } from "../_lib/queries";
-import { runOutcome } from "../_lib/steps";
-import { AgentPane } from "./agent-pane";
 import { TraceBriefing } from "./briefing";
-import { Inspector } from "./inspector";
-import { Button, Lamp, StationGlyph } from "./ui";
+import { RunStudio } from "./run-studio";
+import { SessionSheet, preloadAgentPane } from "./session-sheet";
+import { TracePicker } from "./trace-picker";
 
 /**
  * Rewrites query params without going through the Next.js router: Next patches
@@ -39,15 +37,15 @@ let uiAgent: UiAgent | undefined;
 
 /**
  * One ui-sdk agent bridge per page (it has no destroy, so StrictMode's double effects must not
- * create two). A step on a control marked `data-agent-confirm`, like the fork drawer's
- * "Execute live" switch, always waits for the person.
+ * create two). A step on a control marked `data-agent-confirm`, like the fork form's "Live"
+ * mode, always waits for the person.
  */
 function getUiAgent(): UiAgent {
   uiAgent ??= createAgent({ allow: (step) => !step.confirm });
   return uiAgent;
 }
 
-/** Lets a browser agent (WebMCP) read and drive the inspector's ui-sdk components while the workbench is mounted. */
+/** Lets a browser agent (WebMCP) read and drive the page's ui-sdk components while it is mounted. */
 function useUiAgentBridge() {
   useEffect(() => registerTools(getUiAgent(), { allow: (step) => !step.confirm }), []);
 }
@@ -61,12 +59,27 @@ function ensureDemoVisitorCookie() {
 
 const EMPTY_TRACES: readonly TraceRecord[] = [];
 
+function Mark() {
+  return (
+    <span className="tt-mark">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden>
+        <path d="M1 5.5h16" stroke="#061b31" strokeWidth="1.5" />
+        <path d="M5 5.5c3 0 3.6 7 8 7h4" stroke="#7f7dfc" strokeWidth="1.5" fill="none" />
+        <path d="M9 5.5c2.4 0 3 3.2 8 3.2" stroke="#f44bcc" strokeWidth="1.2" fill="none" />
+      </svg>
+      eve time travel
+    </span>
+  );
+}
+
 export function Workbench({
   initialSessionId,
   initialTraceId,
+  initialForkId,
 }: {
   readonly initialSessionId?: string;
   readonly initialTraceId?: string;
+  readonly initialForkId?: string;
 }) {
   ensureDemoVisitorCookie();
   useUiAgentBridge();
@@ -74,14 +87,11 @@ export function Workbench({
   const invalidateTraces = useInvalidateTraces();
   const traces: readonly TraceRecord[] = tracesQuery.data?.traces ?? EMPTY_TRACES;
   const storage = tracesQuery.data?.storage ?? null;
-  const tracesError = tracesQuery.error ? errorMessage(tracesQuery.error) : null;
   const [selectedId, setSelectedId] = useState<string | null>(initialTraceId ?? null);
   const userPicked = useRef(initialTraceId !== undefined);
   const timers = useRef<number[]>([]);
-
-  const refreshTraces = useCallback(() => {
-    void tracesQuery.refetch();
-  }, [tracesQuery.refetch]);
+  const [sessionOpen, setSessionOpen] = useState(false);
+  const [sessionMounted, setSessionMounted] = useState(false);
 
   // A settled turn rewrites the live trace (and any diff or eval built from it): mark every time-travel query stale.
   const scheduleSettledRefresh = useCallback(() => {
@@ -92,7 +102,6 @@ export function Workbench({
   useEffect(() => {
     const pending = timers;
     return () => {
-      // Read at unmount: each settle replaces the array with that turn's timers.
       for (const id of pending.current) window.clearTimeout(id);
     };
   }, []);
@@ -106,7 +115,7 @@ export function Workbench({
     onFinish: () => scheduleSettledRefresh(),
   });
 
-  // Belt and braces: also refresh when the hook's own status drops back to idle (covers resumed turns).
+  // Also refresh when the hook's own status drops back to idle (covers resumed turns).
   const previousStatus = useRef(agent.status);
   useEffect(() => {
     if (previousStatus.current !== "idle" && agent.status === "idle") scheduleSettledRefresh();
@@ -115,7 +124,7 @@ export function Workbench({
 
   const liveSessionId = agent.session?.sessionId;
 
-  // Follow the live session's trace until the user picks one; otherwise fall back to the newest trace.
+  // Follow the live session's trace until the user picks one; otherwise fall back to the newest run.
   useEffect(() => {
     if (traces.length === 0) return;
     const liveTrace = liveSessionId ? traces.find((trace) => trace.sessionId === liveSessionId) : undefined;
@@ -125,14 +134,19 @@ export function Workbench({
     }
     if (selectedId === null || !traces.some((trace) => trace.sessionId === selectedId)) {
       if (selectedId !== null && userPicked.current) return; // A fork may not be listed yet; keep it.
-      setSelectedId((liveTrace ?? traces[0])!.sessionId);
+      setSelectedId((liveTrace ?? traces.find((trace) => !trace.fork) ?? traces[0])!.sessionId);
     }
   }, [traces, liveSessionId, selectedId]);
 
   const selectTrace = useCallback((sessionId: string) => {
     userPicked.current = true;
     setSelectedId(sessionId);
-    replaceQuery({ trace: sessionId });
+    replaceQuery({ trace: sessionId, fork: undefined });
+  }, []);
+
+  const openSession = useCallback((open: boolean) => {
+    if (open) setSessionMounted(true);
+    setSessionOpen(open);
   }, []);
 
   const startNewSession = useCallback(() => {
@@ -141,143 +155,163 @@ export function Workbench({
     replaceQuery({ session: undefined });
   }, [agent]);
 
+  const [askNote, setAskNote] = useState<string | null>(null);
   const askDebugger = useCallback(
-    async (trace: TraceRecord) => {
+    (trace: TraceRecord) => {
+      openSession(true);
       const prompt = [
         `Use the ${DEBUGGER_SUBAGENT} subagent to analyze trace "${trace.sessionId}" ("${trace.title}").`,
         "Walk its spans and tool calls, identify the root cause of any failure, wasted tokens, or context bloat,",
         "name the exact step worth forking, and propose the counterfactual (tool output override, steering message,",
         "or model) most likely to fix it.",
       ].join(" ");
-      await agent.send(prompt, activeTurn(agent.view) ? { turnPolicy: "queue" } : undefined);
+      setAskNote(null);
+      agent
+        .send(prompt, activeTurn(agent.view) ? { turnPolicy: "queue" } : undefined)
+        .catch((error: unknown) => setAskNote(errorMessage(error)));
     },
-    [agent],
+    [agent, openSession],
   );
 
-  const [replayStep, setReplayStep] = useState<number | null>(null);
+  // What the session button says: the agent's state at a glance, never a decoration.
+  const current = activity(agent.view);
+  const sessionLabel =
+    current.kind === "waiting-on-interaction"
+      ? "Approval needed"
+      : agent.status === "busy"
+        ? "Agent working"
+        : agent.status === "resuming"
+          ? "Catching up"
+          : "Live session";
+  const sessionBusy = agent.status === "busy" || agent.status === "resuming";
   const selectedTrace = traces.find((trace) => trace.sessionId === selectedId);
-  const outcome = selectedTrace ? runOutcome(selectedTrace.status) : null;
-  const agentLamp =
-    agent.status === "busy"
-      ? { tone: "ok" as const, busy: true, label: "Agent working" }
-      : agent.status === "resuming"
-        ? { tone: "wait" as const, busy: true, label: "Agent catching up" }
-        : { tone: "wait" as const, busy: false, label: "Agent idle" };
+
+  const frame = ({ title, actions, body }: { readonly title: string | null; readonly actions: ReactNode; readonly body: ReactNode }) => (
+    <div className="tt-app">
+      <div className="tt-rail l" aria-hidden />
+      <div className="tt-rail r" aria-hidden />
+      <header className="tt-bar">
+        <Mark />
+        <nav className="tt-crumb" aria-label="Breadcrumb">
+          <span>Traces</span>
+          <span className="sep" aria-hidden>
+            /
+          </span>
+          <TracePicker
+            traces={traces}
+            selectedId={selectedTrace?.fork?.parentSessionId ?? selectedId}
+            currentTitle={title ?? (tracesQuery.isPending ? "Loading runs…" : "Pick a run")}
+            liveSessionId={liveSessionId}
+            loading={tracesQuery.isFetching}
+            onSelect={selectTrace}
+            onRefresh={() => void tracesQuery.refetch()}
+          />
+        </nav>
+        {storage ? (
+          <span className="tt-store" title={storage === "local" ? "Traces stored on the local disk" : "Traces stored in Vercel Blob"}>
+            Traces on <b>{storage === "local" ? "local disk" : "Vercel Blob"}</b>
+          </span>
+        ) : null}
+        <button
+          type="button"
+          className="tt-btn quiet"
+          aria-haspopup="dialog"
+          aria-expanded={sessionOpen}
+          onPointerEnter={preloadAgentPane}
+          onFocus={preloadAgentPane}
+          onClick={() => openSession(!sessionOpen)}
+        >
+          {sessionBusy || current.kind === "waiting-on-interaction" ? (
+            <span className="tt-busy" style={{ font: "inherit", color: "inherit" }}>
+              <i aria-hidden />
+              {sessionLabel}
+            </span>
+          ) : (
+            sessionLabel
+          )}
+        </button>
+        {actions}
+      </header>
+      {body}
+      {askNote ? (
+        <p className="tt-error" role="alert" style={{ padding: "0 var(--pad)" }}>
+          The debugger request failed: {askNote}
+        </p>
+      ) : null}
+    </div>
+  );
+
+  let page: ReactNode;
+  if (selectedId) {
+    page = (
+      <RunStudio
+        key={selectedTrace?.fork?.parentSessionId ?? selectedId}
+        selectedId={selectedId}
+        initialForkId={initialForkId}
+        frame={frame}
+        onForkChange={(forkId) => replaceQuery({ fork: forkId })}
+        onAskDebugger={askDebugger}
+        askLabel="Ask the debugger"
+        overlayOpen={sessionOpen}
+      />
+    );
+  } else {
+    const error = tracesQuery.error ? errorMessage(tracesQuery.error) : null;
+    page = frame({
+      title: null,
+      actions: null,
+      body: (
+        <section className="tt-run" aria-live="polite">
+          {error ? (
+            <h1 className="tt-error">
+              The runs did not load: {error}
+              <button type="button" className="tt-link" onClick={() => void tracesQuery.refetch()}>
+                Retry
+              </button>
+            </h1>
+          ) : tracesQuery.isPending ? (
+            <h1>
+              <span className="tt-soft">Loading runs…</span>
+            </h1>
+          ) : (
+            <>
+              <h1>
+                No runs yet.{" "}
+                <span className="tt-soft">
+                  Start the live session and run a scenario; every turn becomes a run you can scrub, fork, diff and pin as an eval.
+                </span>
+              </h1>
+              <div className="tt-run-act">
+                <button type="button" className="tt-btn primary" onClick={() => openSession(true)}>
+                  Open the live session
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      ),
+    });
+  }
 
   return (
-    <div className="min-h-dvh bg-stage">
-      <header className="tt-aluminum sticky top-0 z-20 border-b border-hair">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-x-5 gap-y-2.5 px-4 py-3">
-          <div className="min-w-0">
-            <h1 className="text-[20px] leading-tight font-semibold tracking-tight sm:text-[22px]">
-              eve time travel
-              {selectedId ? (
-                <code className="ml-1.5 font-mono text-[0.78em] font-medium text-ink-muted">{shortId(selectedId)}</code>
-              ) : null}
-            </h1>
-            <p className="mt-0.5 max-w-[62ch] text-[14px] text-ink-muted">
-              Scrub a run, fork it at any step, and pin the fix as an eval.
-            </p>
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <label htmlFor="tt-session-switcher" className="sr-only">
-              Run on the instrument
-            </label>
-            <select
-              id="tt-session-switcher"
-              value={selectedId ?? ""}
-              onChange={(event) => {
-                if (event.target.value) selectTrace(event.target.value);
-              }}
-              disabled={traces.length === 0}
-              className="h-9 max-w-[min(22rem,80vw)] min-w-0 truncate rounded-lg border border-rule bg-sheet px-2.5 font-mono text-[13px] text-ink shadow-[inset_0_1px_0_#fff] disabled:text-ink-muted"
-            >
-              {traces.length === 0 ? <option value="">{tracesQuery.isFetching ? "Loading runs…" : "No runs yet"}</option> : null}
-              {selectedId && !traces.some((trace) => trace.sessionId === selectedId) ? (
-                <option value={selectedId}>{shortId(selectedId)}</option>
-              ) : null}
-              {traces.map((trace) => (
-                <option key={trace.sessionId} value={trace.sessionId}>
-                  {trace.fork ? `fork at ${trace.fork.branchStepIndex}: ` : ""}
-                  {trace.scenarioTag ? `[${trace.scenarioTag}] ` : ""}
-                  {trace.title} ({shortId(trace.sessionId)}, {trace.status}, {formatRelative(trace.updatedAt)})
-                  {trace.sessionId === liveSessionId ? ", live" : ""}
-                  {trace.isSample ? ", sample" : ""}
-                </option>
-              ))}
-            </select>
-            <Button
-              size="sm"
-              variant="secondary"
-              aria-label="Refresh runs"
-              title={storage === "vercel-blob" ? "Traces stored in Vercel Blob" : storage === "local" ? "Traces stored on the local disk" : undefined}
-              loading={tracesQuery.isFetching}
-              icon={
-                storage === "vercel-blob" ? (
-                  <Cloud className="size-3.5" aria-hidden />
-                ) : storage === "local" ? (
-                  <HardDrive className="size-3.5" aria-hidden />
-                ) : (
-                  <RefreshCw className="size-3.5" aria-hidden />
-                )
+    <>
+      {page}
+      <SessionSheet
+        open={sessionOpen}
+        onOpenChange={openSession}
+        mounted={sessionMounted}
+        agent={agent}
+        onNewSession={startNewSession}
+        onInspectTurn={
+          liveSessionId
+            ? () => {
+                selectTrace(liveSessionId);
+                openSession(false);
               }
-              onClick={refreshTraces}
-            >
-              Refresh
-            </Button>
-            <div className="flex flex-wrap gap-2" aria-live="polite">
-              <Lamp tone={replayStep !== null ? "ok" : agentLamp.tone} busy={replayStep !== null || agentLamp.busy}>
-                {replayStep !== null ? `Replaying step ${replayStep}` : agentLamp.label}
-              </Lamp>
-              {outcome && selectedTrace ? (
-                <Lamp
-                  tone={outcome.tone}
-                  icon={
-                    <StationGlyph
-                      state={
-                        selectedTrace.status === "completed"
-                          ? "completed"
-                          : selectedTrace.status === "paused"
-                            ? "pending"
-                            : selectedTrace.status === "running"
-                              ? "running"
-                              : "incomplete"
-                      }
-                    />
-                  }
-                >
-                  {outcome.label}
-                </Lamp>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto grid max-w-[1600px] grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(360px,5fr)_8fr]">
-        <div className="h-[78vh] min-h-[520px] lg:sticky lg:top-[92px] lg:h-[calc(100dvh-108px)]">
-          <AgentPane
-            agent={agent}
-            onNewSession={startNewSession}
-            onInspectTurn={liveSessionId ? () => selectTrace(liveSessionId) : undefined}
-            briefing={<TraceBriefing sessionId={selectedId} />}
-          />
-        </div>
-        <div className="min-w-0">
-          <Inspector
-            tracesCount={traces.length}
-            tracesLoading={tracesQuery.isFetching}
-            tracesError={tracesError}
-            onRefresh={refreshTraces}
-            selectedId={selectedId}
-            onSelect={selectTrace}
-            liveSessionId={liveSessionId}
-            onAskDebugger={askDebugger}
-            askDisabled={agent.status === "resuming"}
-            onReplayChange={setReplayStep}
-          />
-        </div>
-      </main>
-    </div>
+            : undefined
+        }
+        briefing={<TraceBriefing sessionId={selectedId} />}
+      />
+    </>
   );
 }
