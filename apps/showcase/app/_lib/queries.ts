@@ -1,6 +1,6 @@
 "use client";
 
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { track } from "@vercel/analytics";
 import { useCallback } from "react";
 // Type-only: the built contracts module carries Node shims that must not reach the browser bundle.
@@ -49,6 +49,17 @@ export function useDiffQuery(baseId: string | null, forkId: string | null) {
     enabled: baseId !== null && forkId !== null,
     // Keep showing the last diff while a re-diff after a turn settles is in flight.
     placeholderData: keepPreviousData,
+  });
+}
+
+/** One diff per fork against `baseId`, sharing cache entries with {@link useDiffQuery}. */
+export function useForkDiffQueries(baseId: string | null, forkIds: readonly string[]) {
+  return useQueries({
+    queries: forkIds.map((forkId) => ({
+      queryKey: traceKeys.diff(baseId ?? "", forkId),
+      queryFn: ({ signal }: { signal: AbortSignal }) => diffTraces(baseId!, forkId, signal),
+      enabled: baseId !== null,
+    })),
   });
 }
 

@@ -1,21 +1,21 @@
 import { Analytics } from "@vercel/analytics/next";
 import { SpeedInsights } from "@vercel/speed-insights/next";
 import type { Metadata, Viewport } from "next";
-import { IBM_Plex_Mono, Outfit } from "next/font/google";
+import { Inter_Tight, Source_Code_Pro } from "next/font/google";
 import type { ReactNode } from "react";
 import { Providers } from "./_components/providers";
 import "./globals.css";
 
-const outfit = Outfit({
-  variable: "--font-outfit",
-  weight: ["400", "500", "600", "700"],
+const interTight = Inter_Tight({
+  variable: "--font-inter-tight",
+  weight: ["300", "400"],
   subsets: ["latin"],
   display: "swap",
 });
 
-const plexMono = IBM_Plex_Mono({
-  variable: "--font-ibm-plex-mono",
-  weight: ["400", "500", "600"],
+const sourceCodePro = Source_Code_Pro({
+  variable: "--font-source-code-pro",
+  weight: ["400", "500"],
   subsets: ["latin"],
   display: "swap",
 });
@@ -27,14 +27,14 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#EEECE6",
+  themeColor: "#ffffff",
   colorScheme: "light",
 };
 
 export default function RootLayout({ children }: { readonly children: ReactNode }) {
   return (
-    <html lang="en" className={`${outfit.variable} ${plexMono.variable}`}>
-      <body className="min-h-full bg-stage font-sans text-ink antialiased">
+    <html lang="en" className={`${interTight.variable} ${sourceCodePro.variable}`}>
+      <body>
         <Providers>{children}</Providers>
         <Analytics />
         <SpeedInsights />
