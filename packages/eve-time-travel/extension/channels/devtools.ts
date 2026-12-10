@@ -201,6 +201,9 @@ function liveForkContext(parent: TraceRecord, request: ForkRequest): string[] {
     );
   }
   if (request.injectedSteering) context.push(`Guidance for this run: ${request.injectedSteering}`);
+  // The fork form's model choice. An agent whose model is dynamic can read this line to run the
+  // fork on that model; the showcase does in direct-Anthropic mode.
+  if (request.modelOverride) context.push(`Model for this run: ${request.modelOverride}`);
   return context;
 }
 

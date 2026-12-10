@@ -18,6 +18,7 @@ import {
   type Timeline,
 } from "../_lib/timeline";
 import { COMPARE_TABS, ForkCompare, downloadEval, type CompareTab } from "./fork-compare";
+import type { ModelRouteKind } from "../../agent/lib/model-route";
 import { ForkPopover } from "./fork-popover";
 import { ForkTimeline, type ForkLane } from "./fork-timeline";
 
@@ -78,6 +79,7 @@ export function RunStudio({
   onAskDebugger,
   askLabel,
   overlayOpen,
+  modelRoute,
 }: {
   readonly selectedId: string;
   readonly initialForkId: string | undefined;
@@ -88,6 +90,7 @@ export function RunStudio({
   readonly askLabel: string;
   /** The session sheet is open: page shortcuts pause. */
   readonly overlayOpen: boolean;
+  readonly modelRoute: ModelRouteKind;
 }) {
   const queryClient = useQueryClient();
   const detailQuery = useTraceDetailQuery(selectedId);
@@ -394,6 +397,7 @@ export function RunStudio({
         error={forkError}
         onAskDebugger={() => onAskDebugger(baseTrace)}
         askLabel={askLabel}
+        modelRoute={modelRoute}
       />
     </>
   );

@@ -374,7 +374,7 @@ function patchReply(service: string, patch: ToolResult): string {
 }
 
 /**
- * "Ask the debugger": the debugger subagent runs on a gateway model, so offline the script reads
+ * "Ask the debugger": the debugger subagent runs on a real model, so offline the script reads
  * the trace with the same `inspect_trace` tool and reports its findings in the debugger's format.
  */
 function debuggerReply(
@@ -449,7 +449,7 @@ function debuggerReply(
         : "no forks yet; run the fork above, then compare it in the Diff tab."
     }`,
     "",
-    `_Offline demo: the scripted model ran ${INSPECT} itself. With an AI Gateway key, the ${DEBUGGER} subagent does this analysis._`,
+    `_Offline demo: the scripted model ran ${INSPECT} itself. With a real model (an AI Gateway or Anthropic API key), the ${DEBUGGER} subagent does this analysis._`,
   ].join("\n");
 }
 

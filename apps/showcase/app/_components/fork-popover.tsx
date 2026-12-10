@@ -8,7 +8,8 @@ import {
 } from "@ui-sdk/react/segmented-control";
 import type { ForkRequest, TraceRecord } from "eve-time-travel/contracts";
 import { useMemo, useState } from "react";
-import { MODEL_OVERRIDES, formatBytes, formatDuration, prettyJson } from "../_lib/format";
+import { forkModelOptions, type ModelRouteKind } from "../../agent/lib/model-route";
+import { formatBytes, formatDuration, prettyJson } from "../_lib/format";
 import { modelName, type TimelineStep } from "../_lib/timeline";
 
 function stepSummary(step: TimelineStep): string {
@@ -19,6 +20,18 @@ function stepSummary(step: TimelineStep): string {
   const context = step.bytesInContext > 0 ? `; ${formatBytes(step.bytesInContext)} entered context` : "";
   return `${step.name} completed in ${formatDuration(ms)}${context}.`;
 }
+
+/** What "Live" does on each model route, in the form's hint and its agent-facing confirmation. */
+const LIVE_HINT: Record<ModelRouteKind, string> = {
+  gateway: "Re-runs the branch on a real eve session through the AI Gateway. Costs real tokens.",
+  anthropic: "Re-runs the branch on a real eve session, calling Claude directly on the Anthropic API. Costs real tokens.",
+  mock: "Re-runs the branch on a real eve session with the offline scripted model. No tokens are spent.",
+};
+const LIVE_CONFIRM: Record<ModelRouteKind, string> = {
+  gateway: "Re-runs the branch on a live eve session through the AI Gateway and spends real tokens",
+  anthropic: "Re-runs the branch on a live eve session on the Anthropic API and spends real tokens",
+  mock: "Re-runs the branch on a live eve session with the offline scripted model",
+};
 
 /**
  * The fork form, anchored to the header's primary button: patch the step's tool output, add a
@@ -33,6 +46,7 @@ export function ForkPopover({
   error,
   onAskDebugger,
   askLabel,
+  modelRoute,
 }: {
   readonly trace: TraceRecord;
   readonly step: TimelineStep | undefined;
@@ -42,6 +56,7 @@ export function ForkPopover({
   readonly error: string | null;
   readonly onAskDebugger: () => void;
   readonly askLabel: string;
+  readonly modelRoute: ModelRouteKind;
 }) {
   return (
     <Popover open={open} onOpenChange={(next) => onOpenChange(next)}>
@@ -65,6 +80,7 @@ export function ForkPopover({
               onAskDebugger();
             }}
             askLabel={askLabel}
+            modelRoute={modelRoute}
           />
         ) : null}
       </PopoverContent>
@@ -79,6 +95,7 @@ function ForkForm({
   onSubmit,
   onAskDebugger,
   askLabel,
+  modelRoute,
 }: {
   readonly trace: TraceRecord;
   readonly step: TimelineStep;
@@ -86,6 +103,7 @@ function ForkForm({
   readonly onSubmit: (body: ForkRequest) => void;
   readonly onAskDebugger: () => void;
   readonly askLabel: string;
+  readonly modelRoute: ModelRouteKind;
 }) {
   const calls = useMemo(() => trace.toolCalls.filter((call) => call.stepIndex === step.stepIndex), [trace.toolCalls, step.stepIndex]);
   const first = calls[0];
@@ -210,7 +228,7 @@ function ForkForm({
         </label>
         <select id="tt-fork-model" className="tt-field" value={model} onChange={(event) => setModel(event.target.value)}>
           <option value="">Keep {modelName(trace.model)}</option>
-          {MODEL_OVERRIDES.map((option) => (
+          {forkModelOptions(modelRoute).map((option) => (
             <option key={option.id} value={option.id}>
               {option.label}
             </option>
@@ -227,14 +245,14 @@ function ForkForm({
             <SegmentedControlItem
               value="live"
               className="tt-seg-item"
-              data-agent-confirm="Re-runs the branch on a live eve session through the AI Gateway and spends real tokens"
+              data-agent-confirm={LIVE_CONFIRM[modelRoute]}
             >
               Live
             </SegmentedControlItem>
           </SegmentedControl>
           <p className="hint">
             {mode === "live"
-              ? "Re-runs the branch on a real eve session through the AI Gateway. Costs real tokens."
+              ? LIVE_HINT[modelRoute]
               : "A counterfactual replay; no tokens are spent."}
           </p>
         </div>

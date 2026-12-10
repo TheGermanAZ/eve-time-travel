@@ -78,12 +78,6 @@ export function prettyJson(value: unknown): string {
  */
 export const DEBUGGER_SUBAGENT = "time_travel__debugger";
 
-export const MODEL_OVERRIDES = [
-  { id: "anthropic/claude-opus-5-5", label: "Claude Opus 5.5" },
-  { id: "openai/gpt-6-luna", label: "GPT-6 Luna" },
-  { id: "anthropic/claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-] as const;
-
 export function cx(...classes: ReadonlyArray<string | false | null | undefined>): string {
   return classes.filter(Boolean).join(" ");
 }
