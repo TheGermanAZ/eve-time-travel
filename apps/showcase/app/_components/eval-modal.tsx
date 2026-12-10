@@ -1,112 +1,136 @@
 "use client";
 
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@ui-sdk/react/dialog";
 import { track } from "@vercel/analytics";
-import { Download, FileCode, X } from "lucide-react";
-import { useState } from "react";
-import { CodeBlock, CodeBlockCopyButton } from "@/components/ai-elements/code-block";
+import { Copy, Download } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CodeBlock } from "@/components/ai-elements/code-block";
 import { errorMessage } from "../_lib/api";
 import { useExportEvalQuery } from "../_lib/queries";
 import { Badge, Button, ErrorNote, Spinner } from "./ui";
 
-export function EvalModal({ sessionId, onClose }: { readonly sessionId: string | null; readonly onClose: () => void }) {
-  // Keep the last session's eval on screen while the dialog animates out.
-  const [shownSession, setShownSession] = useState(sessionId);
-  if (sessionId !== null && sessionId !== shownSession) setShownSession(sessionId);
+function evalFilename(filename: string): string {
+  return filename.endsWith(".eval.ts") ? filename : `${filename.replace(/\.ts$/, "")}.eval.ts`;
+}
 
+/**
+ * The notebook's Eval export panel: the generated `eve eval` for a trace, with copy and download.
+ * The query only runs while this panel is mounted (its tab is selected).
+ */
+export function EvalExport({ sessionId }: { readonly sessionId: string }) {
   const evalQuery = useExportEvalQuery(sessionId);
-  const result = evalQuery.data && evalQuery.data.sessionId === shownSession ? evalQuery.data : null;
-  const lineCount = result ? result.code.split("\n").length : 0;
+  const result = evalQuery.data && evalQuery.data.sessionId === sessionId ? evalQuery.data : null;
+  const [note, setNote] = useState<{ readonly text: string; readonly tone: "ok" | "bad" } | null>(null);
+  const [fallback, setFallback] = useState(false);
+  const fallbackRef = useRef<HTMLTextAreaElement>(null);
+  const noteTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(noteTimer.current), []);
+
+  function say(text: string, tone: "ok" | "bad") {
+    setNote({ text, tone });
+    window.clearTimeout(noteTimer.current);
+    noteTimer.current = window.setTimeout(() => setNote(null), 4000);
+  }
+
+  async function copy() {
+    if (!result) return;
+    const name = evalFilename(result.filename);
+    setFallback(false);
+    try {
+      await navigator.clipboard.writeText(result.code);
+      say(`Copied ${name}.`, "ok");
+      track("eval_exported", { action: "copy", stubs: result.stubCount });
+    } catch {
+      // Clipboard blocked: show the source selected so the person can copy it by hand.
+      setFallback(true);
+      requestAnimationFrame(() => {
+        fallbackRef.current?.focus();
+        fallbackRef.current?.select();
+      });
+      say("Clipboard is blocked here. The source is selected below: press Ctrl+C or Cmd+C.", "bad");
+    }
+  }
 
   function download() {
     if (!result) return;
-    const blob = new Blob([result.code], { type: "text/typescript;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = result.filename.endsWith(".eval.ts") ? result.filename : `${result.filename.replace(/\.ts$/, "")}.eval.ts`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    track("eval_exported", { action: "download", stubs: result.stubCount });
+    const name = evalFilename(result.filename);
+    try {
+      const blob = new Blob([result.code], { type: "text/typescript;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      say(`Downloaded ${name}.`, "ok");
+      track("eval_exported", { action: "download", stubs: result.stubCount });
+    } catch {
+      say("Download was blocked. Use Copy code instead.", "bad");
+    }
   }
 
   return (
-    <Dialog
-      open={sessionId !== null}
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogBackdrop className="bg-black/70 backdrop-blur-[2px] transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0" />
-      <DialogContent
-        initialFocus="content"
-        className="m-auto flex max-h-[88vh] w-[min(56rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-hairline-strong bg-surface text-ink shadow-2xl shadow-black outline-none transition-[opacity,translate,scale] duration-200 data-starting-style:translate-y-2 data-starting-style:scale-[0.985] data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none"
-      >
-        <div className="flex items-start justify-between gap-4 border-b border-hairline px-5 py-3.5">
-          <div className="flex min-w-0 items-start gap-2.5">
-            <FileCode className="mt-0.5 size-4 text-ink-muted" />
-            <div className="min-w-0">
-              <DialogTitle className="text-sm font-semibold tracking-tight">Generate eve eval</DialogTitle>
-              <DialogDescription className="mt-0.5 truncate font-mono text-[11px] text-ink-faint">
-                {result ? `evals/${result.filename}` : (shownSession ?? "")}
-              </DialogDescription>
-            </div>
-          </div>
-          <DialogClose
-            aria-label="Close"
-            className="rounded p-1 text-ink-faint transition-colors hover:bg-raised hover:text-ink"
-          >
-            <X className="size-4" />
-          </DialogClose>
+    <div>
+      <div className="mb-2.5 flex flex-wrap items-end justify-between gap-x-4 gap-y-2.5">
+        <div className="min-w-0">
+          <h3 className="text-[15px] font-semibold">Pin this run as a regression test</h3>
+          <p className="mt-0.5 max-w-[70ch] text-[13.5px] text-ink-muted">
+            Writes <code className="font-mono">evals/{result ? evalFilename(result.filename) : "…"}</code>. Run{" "}
+            <code className="font-mono">eve eval</code> and CI replays the trace and checks the outcome.
+          </p>
         </div>
-
-        <div className="min-h-0 flex-1 overflow-auto p-5">
-          {evalQuery.isPending && sessionId !== null ? (
-            <div className="flex items-center justify-center gap-2 py-16 font-mono text-xs text-ink-faint">
-              <Spinner /> Generating eval from trace…
-            </div>
-          ) : null}
-          {evalQuery.error ? (
-            <ErrorNote message={errorMessage(evalQuery.error)} onRetry={() => void evalQuery.refetch()} />
-          ) : null}
-          {result ? (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Badge className="border-brand/40 text-sky-300">{result.filename}</Badge>
-                <Badge>{lineCount} lines</Badge>
-                <Badge className="border-emerald-500/40 text-emerald-300">
-                  {result.stubCount} tool stub{result.stubCount === 1 ? "" : "s"}
-                </Badge>
-                {evalQuery.isFetching ? <Spinner /> : null}
-              </div>
-              <CodeBlock code={result.code} language="typescript" showLineNumbers className="max-h-[56vh] bg-canvas">
-                <CodeBlockCopyButton
-                  onCopy={() => track("eval_exported", { action: "copy", stubs: result.stubCount })}
-                  className="bg-surface/80 backdrop-blur"
-                />
-              </CodeBlock>
-            </div>
-          ) : null}
-        </div>
-
-        <div className="flex items-center justify-between gap-3 border-t border-hairline bg-canvas/60 px-5 py-3">
-          <span className="font-mono text-[10px] text-ink-faint">
-            Drop into <span className="text-ink-muted">evals/</span> and run <span className="text-ink-muted">eve eval</span>
-          </span>
-          <Button variant="primary" disabled={!result} icon={<Download className="size-3.5" />} onClick={download}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="primary" disabled={!result} icon={<Copy className="size-3.5" aria-hidden />} onClick={() => void copy()}>
+            Copy code
+          </Button>
+          <Button variant="secondary" disabled={!result} icon={<Download className="size-3.5" aria-hidden />} onClick={download}>
             Download .eval.ts
           </Button>
         </div>
-      </DialogContent>
-    </Dialog>
+      </div>
+
+      {evalQuery.isPending ? (
+        <div className="flex items-center justify-center gap-2 py-12 font-mono text-[13px] text-ink-muted">
+          <Spinner /> Generating the eval from this trace…
+        </div>
+      ) : null}
+      {evalQuery.error ? <ErrorNote message={errorMessage(evalQuery.error)} onRetry={() => void evalQuery.refetch()} /> : null}
+
+      {result ? (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge className="border-teal/50 text-teal">{result.filename}</Badge>
+            <Badge>{result.code.split("\n").length} lines</Badge>
+            <Badge className="border-olive/50 text-olive">
+              {result.stubCount} tool stub{result.stubCount === 1 ? "" : "s"}
+            </Badge>
+            {evalQuery.isFetching ? <Spinner /> : null}
+          </div>
+          <CodeBlock
+            code={result.code}
+            language="typescript"
+            showLineNumbers
+            className="max-h-[56vh] border-hair bg-stage"
+            tabIndex={0}
+            aria-label={`${result.filename} source`}
+          />
+        </div>
+      ) : null}
+
+      <p role="status" className={note?.tone === "bad" ? "mt-2 text-[12.5px] text-ruby" : "mt-2 text-[12.5px] text-teal"}>
+        {note?.text ?? ""}
+      </p>
+      {fallback && result ? (
+        <textarea
+          ref={fallbackRef}
+          readOnly
+          value={result.code}
+          aria-label="Eval source, select all and copy"
+          className="mt-2 min-h-32 w-full rounded-lg border border-rule bg-white p-2 font-mono text-[12px] text-ink"
+        />
+      ) : null}
+    </div>
   );
 }

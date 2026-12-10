@@ -67,22 +67,22 @@ export function prettyJson(value: unknown): string {
 }
 
 export const STATUS_STYLES: Record<SpanStatus, { dot: string; text: string; label: string }> = {
-  running: { dot: "bg-sky-400 animate-pulse", text: "text-sky-300", label: "running" },
-  completed: { dot: "bg-emerald-400", text: "text-emerald-300", label: "completed" },
-  failed: { dot: "bg-rose-500", text: "text-rose-300", label: "failed" },
-  paused: { dot: "bg-amber-400", text: "text-amber-300", label: "paused" },
-  cancelled: { dot: "bg-zinc-500", text: "text-zinc-400", label: "cancelled" },
+  running: { dot: "bg-orange motion-safe:animate-pulse", text: "text-orange-t", label: "running" },
+  completed: { dot: "bg-teal", text: "text-teal", label: "completed" },
+  failed: { dot: "bg-ruby", text: "text-ruby", label: "failed" },
+  paused: { dot: "bg-orange", text: "text-orange-t", label: "paused" },
+  cancelled: { dot: "bg-ink-faint", text: "text-ink-muted", label: "cancelled" },
 };
 
 export const KIND_STYLES: Record<SpanKind, { bar: string; chip: string; label: string }> = {
-  session: { bar: "bg-zinc-600", chip: "border-zinc-700 text-zinc-300", label: "session" },
-  turn: { bar: "bg-zinc-500", chip: "border-zinc-600 text-zinc-300", label: "turn" },
-  model: { bar: "bg-violet-500", chip: "border-violet-500/40 text-violet-300", label: "model" },
-  tool: { bar: "bg-sky-500", chip: "border-sky-500/40 text-sky-300", label: "tool" },
-  "code-mode": { bar: "bg-emerald-500", chip: "border-emerald-500/40 text-emerald-300", label: "code-mode" },
-  workflow: { bar: "bg-amber-500", chip: "border-amber-500/40 text-amber-300", label: "workflow" },
-  approval: { bar: "bg-fuchsia-500", chip: "border-fuchsia-500/40 text-fuchsia-300", label: "approval" },
-  subagent: { bar: "bg-cyan-400", chip: "border-cyan-400/40 text-cyan-300", label: "subagent" },
+  session: { bar: "bg-ink-faint", chip: "border-rule text-ink-muted", label: "session" },
+  turn: { bar: "bg-ink-faint", chip: "border-rule text-ink-muted", label: "turn" },
+  model: { bar: "bg-ink", chip: "border-ink/40 text-ink", label: "model" },
+  tool: { bar: "bg-teal", chip: "border-teal/50 text-teal", label: "tool" },
+  "code-mode": { bar: "bg-olive", chip: "border-olive/50 text-olive", label: "code mode" },
+  workflow: { bar: "bg-olive", chip: "border-olive/50 text-olive", label: "workflow" },
+  approval: { bar: "bg-orange", chip: "border-orange/50 text-orange-t", label: "approval" },
+  subagent: { bar: "bg-ink-muted", chip: "border-ink-muted/50 text-ink-muted", label: "subagent" },
 };
 
 /**

@@ -101,7 +101,7 @@ export type ToolInputProps = ComponentProps<"div"> & {
 
 export const ToolInput = ({ className, input, ...props }: ToolInputProps) => (
   <div className={cn("space-y-2 overflow-hidden p-4", className)} {...props}>
-    <h4 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Parameters</h4>
+    <h4 className="text-xs font-semibold text-muted-foreground">Parameters</h4>
     <div className="rounded-md bg-muted/50">
       <CodeBlock code={stringify(input)} language="json" className="max-h-64" />
     </div>
@@ -117,7 +117,7 @@ export const ToolOutput = ({ className, output, errorText, ...props }: ToolOutpu
   if (!(output !== undefined || errorText)) return null;
   return (
     <div className={cn("space-y-2 p-4", className)} {...props}>
-      <h4 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+      <h4 className="text-xs font-semibold text-muted-foreground">
         {errorText ? "Error" : "Result"}
       </h4>
       <div

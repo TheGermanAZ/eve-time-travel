@@ -48,10 +48,10 @@ function useHighlightedTokens(code: string, language: CodeBlockLanguage): Highli
   return result;
 }
 
-/** The dark theme's color: the page is always dark. */
+/** The light theme's color: the page is the daylight instrument palette. */
 function tokenStyle(token: Token): CSSProperties {
-  const dark = token.htmlStyle?.["--shiki-dark"];
-  return { color: dark ?? token.color };
+  const light = token.htmlStyle?.["--shiki-light"];
+  return { color: light ?? token.color };
 }
 
 export const CodeBlock = ({ code, language, showLineNumbers = false, className, children, ...props }: CodeBlockProps) => {
@@ -73,7 +73,7 @@ export const CodeBlock = ({ code, language, showLineNumbers = false, className, 
             {lines.map((line, lineIndex) => (
               <span key={lineIndex} className="block min-h-[1.6em]">
                 {showLineNumbers ? (
-                  <span className="mr-4 inline-block w-8 select-none text-right text-muted-foreground/60">
+                  <span className="mr-4 inline-block w-8 select-none text-right text-muted-foreground">
                     {lineIndex + 1}
                   </span>
                 ) : null}

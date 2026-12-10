@@ -20,9 +20,9 @@ import { useForkTraceMutation } from "../_lib/queries";
 import { Button, ErrorNote } from "./ui";
 
 const SWITCH_CLASS =
-  "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-hairline-strong bg-raised transition-colors outline-none focus-visible:ring-2 focus-visible:ring-brand/70 data-checked:border-brand data-checked:bg-brand data-disabled:cursor-not-allowed data-disabled:opacity-50";
+  "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-rule bg-well transition-colors outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange data-checked:border-olive data-checked:bg-olive data-disabled:cursor-not-allowed data-disabled:opacity-50 motion-reduce:transition-none";
 const THUMB_CLASS =
-  "block size-3.5 translate-x-0.5 rounded-full bg-ink shadow transition-transform data-checked:translate-x-[1.05rem] motion-reduce:transition-none";
+  "block size-3.5 translate-x-0.5 rounded-full bg-sheet shadow-[0_1px_2px_rgb(26_27_24/0.35)] transition-transform data-checked:translate-x-[1.05rem] motion-reduce:transition-none";
 
 export function ForkDrawer({
   trace,
@@ -112,26 +112,26 @@ export function ForkDrawer({
         if (!next) onClose();
       }}
     >
-      <DrawerBackdrop className="bg-black/60" />
+      <DrawerBackdrop className="bg-[#1a1b18]/35" />
       <DrawerContent
         initialFocus="#fork-title"
-        className="flex h-dvh w-full max-w-xl flex-col border-l border-hairline-strong bg-surface text-ink shadow-2xl shadow-black"
+        className="flex h-dvh w-full max-w-xl flex-col border-l border-rule bg-sheet text-ink shadow-2xl"
       >
-        <div className="flex items-start justify-between gap-4 border-b border-hairline px-5 py-3.5">
+        <div className="tt-aluminum flex items-start justify-between gap-4 border-b border-hair px-5 py-3.5">
           <div className="flex min-w-0 items-start gap-2.5">
-            <GitBranch className="mt-0.5 size-4 text-ink-muted" />
+            <GitBranch className="mt-0.5 size-4 text-olive" aria-hidden />
             <div className="min-w-0">
-              <DrawerTitle className="text-sm font-semibold tracking-tight">Fork from Step {shownStep ?? ""}</DrawerTitle>
-              <DrawerDescription className="mt-0.5 truncate font-mono text-[11px] text-ink-faint">
+              <DrawerTitle className="text-[16px] font-semibold tracking-tight">Fork at step {shownStep ?? ""}</DrawerTitle>
+              <DrawerDescription className="mt-0.5 truncate font-mono text-[12.5px] text-ink-muted">
                 {trace.sessionId} · {trace.model}
               </DrawerDescription>
             </div>
           </div>
           <DrawerClose
             aria-label="Close"
-            className="rounded p-1 text-ink-faint transition-colors hover:bg-raised hover:text-ink"
+            className="rounded p-1 text-ink-muted transition-colors hover:bg-well hover:text-ink"
           >
-            <X className="size-4" />
+            <X className="size-4" aria-hidden />
           </DrawerClose>
         </div>
 
@@ -147,19 +147,19 @@ export function ForkDrawer({
               id="fork-title"
               value={title}
               onChange={(event) => setTitle(event.target.value)}
-              className="h-8 bg-canvas text-[13px]"
+              className="h-9 bg-white text-[14px]"
             />
           </Field>
 
-          <section className="space-y-2 rounded-md border border-hairline p-3">
-            <label className="flex items-center justify-between gap-3 text-[13px] font-medium">
+          <section className="space-y-2 rounded-lg border border-hair bg-stage p-3">
+            <label className="flex items-center justify-between gap-3 text-[14px] font-semibold">
               Override tool output
               <Switch checked={overrideEnabled} onCheckedChange={setOverrideEnabled} className={SWITCH_CLASS}>
                 <SwitchThumb className={THUMB_CLASS} />
               </Switch>
             </label>
-            <p className="font-mono text-[10px] text-ink-faint">
-              Replace what the tool returned at this step; every later step is re-derived from the new value.
+            <p className="text-[12.5px] text-ink-muted">
+              Replace what the tool returned at this step. Every later step is re-derived from the new value.
             </p>
             {overrideEnabled ? (
               <>
@@ -169,7 +169,7 @@ export function ForkDrawer({
                       id="fork-tool"
                       value={toolName}
                       onChange={(event) => pickTool(event.target.value)}
-                      className="h-8 w-full rounded-md border border-hairline-strong bg-canvas px-2 font-mono text-xs focus:border-zinc-500 focus:outline-none"
+                      className="h-9 w-full rounded-md border border-rule bg-white px-2 font-mono text-[13px] text-ink"
                     >
                       {callsAtStep.map((call) => (
                         <option key={call.callId} value={call.name}>
@@ -183,7 +183,7 @@ export function ForkDrawer({
                       value={toolName}
                       onChange={(event) => setToolName(event.target.value)}
                       placeholder="tool name (no call recorded at this step)"
-                      className="h-8 bg-canvas font-mono text-xs"
+                      className="h-9 bg-white font-mono text-[13px]"
                     />
                   )}
                 </Field>
@@ -195,7 +195,7 @@ export function ForkDrawer({
                     spellCheck={false}
                     rows={10}
                     aria-invalid={jsonError !== null}
-                    className="field-sizing-fixed resize-y bg-canvas font-mono text-[11px] leading-relaxed"
+                    className="field-sizing-fixed resize-y bg-white font-mono text-[12.5px] leading-relaxed"
                   />
                 </Field>
               </>
@@ -208,20 +208,20 @@ export function ForkDrawer({
               value={steering}
               onChange={(event) => setSteering(event.target.value)}
               rows={3}
-              placeholder="e.g. The upstream is degraded — fall back to the cached orders snapshot."
-              className="field-sizing-fixed resize-y bg-canvas text-[13px]"
+              placeholder="For example: the upstream is degraded, so fall back to the cached orders snapshot."
+              className="field-sizing-fixed resize-y bg-white text-[14px]"
             />
           </Field>
 
           <fieldset className="space-y-1.5">
-            <legend className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-ink-faint">Model override</legend>
+            <legend className="mb-1.5 text-[12.5px] font-semibold text-ink-muted">Model override</legend>
             <div className="grid grid-cols-2 gap-1.5">
               {[{ id: "", label: `Keep ${trace.model}` }, ...MODEL_OVERRIDES].map((option) => (
                 <label
                   key={option.id || "keep"}
                   className={cx(
-                    "flex cursor-pointer flex-col rounded-md border px-2.5 py-2 transition-colors has-focus-visible:ring-2 has-focus-visible:ring-brand/70",
-                    model === option.id ? "border-brand bg-brand-soft" : "border-hairline hover:border-hairline-strong",
+                    "flex cursor-pointer flex-col rounded-lg border px-2.5 py-2 transition-colors has-focus-visible:outline-2 has-focus-visible:outline-orange",
+                    model === option.id ? "border-ink bg-ink text-sheet" : "border-hair bg-white text-ink hover:border-rule",
                   )}
                 >
                   <input
@@ -232,19 +232,21 @@ export function ForkDrawer({
                     onChange={() => setModel(option.id)}
                     className="sr-only"
                   />
-                  <span className="truncate text-xs font-medium">{option.label}</span>
-                  <span className="truncate font-mono text-[10px] text-ink-faint">{option.id || "inherit"}</span>
+                  <span className="truncate text-[13px] font-semibold">{option.label}</span>
+                  <span className={cx("truncate font-mono text-[11.5px]", model === option.id ? "text-r-ink" : "text-ink-muted")}>
+                    {option.id || "inherit"}
+                  </span>
                 </label>
               ))}
             </div>
           </fieldset>
 
-          <label className="flex items-start justify-between gap-3 rounded-md border border-hairline p-3">
+          <label className="flex items-start justify-between gap-3 rounded-lg border border-hair bg-stage p-3">
             <span>
-              <span className="flex items-center gap-1.5 text-[13px] font-medium">
-                <Zap className="size-3.5 text-amber-300" /> Execute live
+              <span className="flex items-center gap-1.5 text-[14px] font-semibold">
+                <Zap className="size-3.5 text-orange-t" aria-hidden /> Execute live
               </span>
-              <span className="mt-0.5 block font-mono text-[10px] leading-relaxed text-ink-faint">
+              <span className="mt-0.5 block text-[12.5px] leading-relaxed text-ink-muted">
                 Re-run the branch on a real eve session via the AI Gateway instead of a simulated counterfactual. Costs
                 real tokens.
               </span>
@@ -260,27 +262,27 @@ export function ForkDrawer({
           </label>
 
           {!hasChange ? (
-            <p className="font-mono text-[11px] text-amber-300">Change at least one thing: output, steering, or model.</p>
+            <p className="text-[13px] text-orange-t">Change at least one thing: output, steering, or model.</p>
           ) : null}
           {error ? <ErrorNote message={error} /> : null}
           <button type="submit" hidden aria-hidden tabIndex={-1} />
         </form>
 
-        <div className="flex items-center justify-between gap-3 border-t border-hairline bg-canvas/60 px-5 py-3">
-          <span className="font-mono text-[10px] text-ink-faint">
-            POST /traces/{"{id}"}/fork · {executeLive ? "live re-execution" : "simulated counterfactual"}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hair bg-stage px-5 py-3">
+          <span className="font-mono text-[12px] text-ink-muted">
+            POST /traces/{"{id}"}/fork · {executeLive ? "live rerun" : "simulated counterfactual"}
           </span>
           <div className="flex gap-2">
             <DrawerClose
-              className="inline-flex h-8 items-center rounded-md border border-transparent px-3 text-[13px] font-medium text-ink-muted transition-colors hover:bg-raised hover:text-ink"
+              className="inline-flex h-9 items-center rounded-lg border border-rule bg-sheet px-3.5 text-[13.5px] font-semibold text-ink transition-colors hover:bg-white"
             >
               Cancel
             </DrawerClose>
             <Button
-              variant="primary"
+              variant="go"
               loading={submitting}
               disabled={!canSubmit}
-              icon={<GitBranch className="size-3.5" />}
+              icon={<GitBranch className="size-3.5" aria-hidden />}
               onClick={submit}
             >
               Create fork
@@ -307,14 +309,14 @@ function Field({
 }) {
   return (
     <div className="space-y-1">
-      <label htmlFor={htmlFor} className="block font-mono text-[10px] uppercase tracking-wider text-ink-faint">
+      <label htmlFor={htmlFor} className="block text-[12.5px] font-semibold text-ink-muted">
         {label}
       </label>
       {children}
       {error ? (
-        <p className="font-mono text-[10px] text-rose-300">{error}</p>
+        <p className="font-mono text-[12px] text-ruby">{error}</p>
       ) : hint ? (
-        <p className="font-mono text-[10px] text-ink-faint">{hint}</p>
+        <p className="text-[12px] text-ink-muted">{hint}</p>
       ) : null}
     </div>
   );

@@ -10,15 +10,17 @@ import {
   CircleStop,
   FlaskConical,
   Layers,
+  MessagesSquare,
   Plus,
   RotateCcwClock,
   SendHorizontal,
   ShieldCheck,
+  Sparkles,
   TriangleExclamationPoint,
   Wrench,
   Zap,
 } from "lucide-react";
-import { useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useMemo, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Checkpoint, CheckpointIcon, CheckpointTrigger } from "@/components/ai-elements/checkpoint";
 import {
   Confirmation,
@@ -49,10 +51,10 @@ import {
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
+import { Suggestion } from "@/components/ai-elements/suggestion";
 import { Tool, ToolContent, ToolHeader, ToolInput, ToolOutput } from "@/components/ai-elements/tool";
 import { Textarea } from "@/components/ui/textarea";
-import { cx } from "../_lib/format";
+import { cx, shortId } from "../_lib/format";
 import { CONTEXT_BUDGET_TOKENS, extractJsonRenderSpecs } from "../_lib/gen-ui";
 import { mapEveToolState } from "../_lib/tool-state";
 import { GenUiRenderer } from "./gen-ui-renderer";
@@ -69,32 +71,32 @@ export interface Scenario {
 export const SCENARIOS: readonly Scenario[] = [
   {
     id: "healthy-check",
-    label: "Run Healthy Check",
-    hint: "checkout-api · baseline trace",
+    label: "Healthy check",
+    hint: "checkout-api baseline",
     icon: <Check className="size-3.5" />,
     prompt:
       "[scenario:healthy-check] Run a healthy check on checkout-api: call fetch_service_telemetry and check_release_health for it, then give me the release verdict with the numbers you used.",
   },
   {
     id: "flaky-api",
-    label: "Trigger Flaky API Error",
-    hint: "payments-worker · upstream 503",
+    label: "Flaky API 503",
+    hint: "payments-worker upstream",
     icon: <TriangleExclamationPoint className="size-3.5" />,
     prompt:
       "[scenario:flaky-api] Simulate a flaky upstream: call query_error_logs for payments-worker with flaky: true. Report the failure plainly and tell me which step I should fork in Time Travel.",
   },
   {
     id: "context-bloat",
-    label: "Trigger Context Bloat + Code Mode Compare",
-    hint: "5 services · QuickJS VM savings",
+    label: "Context bloat + Code Mode",
+    hint: "QuickJS VM savings",
     icon: <Layers className="size-3.5" />,
     prompt:
       "[scenario:context-bloat] Context bloat + Code Mode compare: first call fetch_service_telemetry for edge-gateway with bloated: true directly, then use workflow (Code Mode) to fetch bloated telemetry and error logs for all five services, filter inside the program, and return only the top 3 hotspots by error rate. Compare how much context each approach used.",
   },
   {
     id: "gated-patch",
-    label: "Propose Gated Patch",
-    hint: "gated_patch · ctx.ask approval",
+    label: "Gated patch",
+    hint: "gated_patch approval",
     icon: <ShieldCheck className="size-3.5" />,
     prompt:
       "[scenario:gated-patch] checkout-api is burning its error budget. Find the cause with telemetry and logs, then propose the least risky mitigation through gated_patch and wait for my approval.",
@@ -105,15 +107,20 @@ export function AgentPane({
   agent,
   onNewSession,
   onInspectTurn,
+  briefing,
 }: {
   readonly agent: UseEveAgentReturn;
   readonly onNewSession: () => void;
   /** Opens the live session's trace in the inspector, where any of the turn's steps can be forked. */
   readonly onInspectTurn?: () => void;
+  /** The generative Trace and Diff Briefing for the trace on the instrument. */
+  readonly briefing?: ReactNode;
 }) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [view, setView] = useState<"session" | "briefing">("session");
+  const [lastScenario, setLastScenario] = useState<string | null>(null);
 
   const isResuming = agent.status === "resuming";
   const turn = activeTurn(agent.view);
@@ -139,6 +146,8 @@ export function AgentPane({
 
   function runScenario(scenario: Scenario) {
     track("scenario_run", { scenario: scenario.id });
+    setLastScenario(scenario.id);
+    setView("session");
     void submit(scenario.prompt);
   }
 
@@ -157,15 +166,15 @@ export function AgentPane({
   const errorText = localError ?? (agent.error ? agent.error.message : null);
 
   return (
-    <section className="flex h-full min-h-0 flex-col bg-surface" aria-label="Live agent session">
+    <section className="tt-sheet flex h-full min-h-0 flex-col overflow-hidden rounded-xl" aria-label="Live agent session">
       <SectionHeader
-        icon={<Bot className="size-4" />}
-        title="Live Agent Session"
-        meta={sessionId ? `session ${sessionId}` : "no session yet"}
+        icon={<Bot className="size-4" aria-hidden />}
+        title="Live session"
+        meta={sessionId ? shortId(sessionId) : "no session yet"}
         actions={
           <>
             <Context usedTokens={usedTokens} maxTokens={CONTEXT_BUDGET_TOKENS} usage={sessionUsage}>
-              <ContextTrigger size="sm" className="h-7 gap-1.5 px-2 font-mono text-[11px]" />
+              <ContextTrigger size="sm" className="h-8 gap-1.5 px-2 font-mono text-[12px]" />
               <ContextContent align="end">
                 <ContextContentHeader />
                 <ContextContentBody>
@@ -176,7 +185,7 @@ export function AgentPane({
                 <ContextContentFooter>
                   <span className="text-muted-foreground">Session cost</span>
                   <span className="font-mono">
-                    {sessionUsage.costUsd !== undefined ? `$${sessionUsage.costUsd.toFixed(4)}` : "—"}
+                    {sessionUsage.costUsd !== undefined ? `$${sessionUsage.costUsd.toFixed(4)}` : "not reported"}
                   </span>
                 </ContextContentFooter>
               </ContextContent>
@@ -185,7 +194,7 @@ export function AgentPane({
               <Button
                 size="sm"
                 variant="danger"
-                icon={<CircleStop className="size-3.5" />}
+                icon={<CircleStop className="size-3.5" aria-hidden />}
                 onClick={() => {
                   void agent.cancel().catch((error: unknown) => setLocalError(String(error)));
                 }}
@@ -193,81 +202,116 @@ export function AgentPane({
                 Stop
               </Button>
             ) : null}
-            <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" />} onClick={onNewSession}>
+            <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" aria-hidden />} onClick={onNewSession}>
               New session
             </Button>
           </>
         }
       />
 
-      <div className="border-b border-hairline px-4 py-3">
-        <div className="mb-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-ink-faint">
-          <FlaskConical className="size-3" /> Scenario triggers
-        </div>
-        <Suggestions className="grid w-full grid-cols-2 gap-1.5 whitespace-normal">
-          {SCENARIOS.map((scenario) => (
-            <Suggestion
-              key={scenario.id}
-              suggestion={scenario.prompt}
-              disabled={isResuming || sending}
-              onClick={() => runScenario(scenario)}
-              variant="outline"
-              className="group h-auto min-w-0 items-start justify-start gap-2 rounded-md border-hairline bg-canvas px-2.5 py-2 text-left font-normal hover:border-hairline-strong hover:bg-raised"
-            >
-              <span className="mt-0.5 text-ink-muted group-hover:text-ink">{scenario.icon}</span>
-              <span className="min-w-0">
-                <span className="block truncate text-xs font-medium text-ink">{scenario.label}</span>
-                <span className="block truncate font-mono text-[10px] text-ink-faint">{scenario.hint}</span>
-              </span>
-            </Suggestion>
-          ))}
-        </Suggestions>
+      <div className="border-b border-hair px-3 py-3">
+        <h3 id="tt-scenario-label" className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-ink-muted">
+          <FlaskConical className="size-3.5" aria-hidden /> Run a scenario
+        </h3>
+          <div
+            role="group"
+            aria-labelledby="tt-scenario-label"
+            className="tt-well grid w-full grid-cols-2 gap-1 rounded-[10px] p-1"
+          >
+            {SCENARIOS.map((scenario) => {
+              const pressed = lastScenario === scenario.id;
+              return (
+                <Suggestion
+                  key={scenario.id}
+                  suggestion={scenario.prompt}
+                  disabled={isResuming || sending}
+                  aria-pressed={pressed}
+                  title={scenario.hint}
+                  onClick={() => runScenario(scenario)}
+                  variant="ghost"
+                  className={cx(
+                    "h-auto min-w-0 justify-start gap-2 rounded-[7px] border-0 px-2 py-2 text-left whitespace-normal shadow-none",
+                    pressed
+                      ? "bg-ink text-sheet shadow-[0_1px_2px_rgb(26_27_24/0.3)] hover:bg-ink hover:text-sheet"
+                      : "bg-transparent text-ink hover:bg-sheet/70 hover:text-ink",
+                  )}
+                >
+                  <span className="mt-0.5 self-start" aria-hidden>
+                    {scenario.icon}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-[13.5px] leading-tight font-medium">{scenario.label}</span>
+                    <span className={cx("block truncate font-mono text-[11.5px] font-normal", pressed ? "text-r-ink" : "text-ink-muted")}>
+                      {scenario.hint}
+                    </span>
+                  </span>
+                </Suggestion>
+              );
+            })}
+          </div>
       </div>
 
-      <Conversation className="min-h-0">
-        <ConversationContent className="gap-5 px-4 py-4">
-          {agent.messages.length === 0 ? (
-            isResuming ? (
-              <ConversationEmptyState>
-                <div className="flex items-center gap-2 font-mono text-xs text-ink-faint">
-                  <Spinner /> Replaying session from its durable log…
-                </div>
-              </ConversationEmptyState>
-            ) : (
-              <ConversationEmptyState
-                className="min-h-[40vh]"
-                icon={
-                  <div className="grid-backdrop flex size-14 items-center justify-center rounded-xl border border-hairline">
-                    <Bot className="size-6 text-ink-muted" />
-                  </div>
-                }
-                title="Start a live session"
-                description={
-                  <span className="mx-auto block max-w-xs text-xs leading-relaxed text-ink-faint">
-                    Pick a scenario above or type a message. Every turn is captured as a durable trace you can scrub,
-                    fork, diff, and export as an <span className="font-mono text-ink-muted">eve eval</span>.
-                  </span>
-                }
-              />
-            )
-          ) : (
-            agent.messages.map((message, index) => (
-              <MessageBlock
-                key={message.id}
-                message={message}
-                next={agent.messages[index + 1]}
-                messages={agent.messages}
-                agent={agent}
-                disabled={isResuming}
-                onInspectTurn={onInspectTurn}
-              />
-            ))
-          )}
-        </ConversationContent>
-        <ConversationScrollButton className="border-hairline-strong bg-raised" />
-      </Conversation>
+      {briefing ? (
+        <div className="flex border-b border-hair bg-stage" role="tablist" aria-label="Session views">
+          <ViewTab selected={view === "session"} onSelect={() => setView("session")} icon={<MessagesSquare className="size-[15px]" aria-hidden />}>
+            Conversation
+          </ViewTab>
+          <ViewTab selected={view === "briefing"} onSelect={() => setView("briefing")} icon={<Sparkles className="size-[15px]" aria-hidden />}>
+            Trace and diff briefing
+          </ViewTab>
+        </div>
+      ) : null}
 
-      <div className="border-t border-hairline px-4 py-3">
+      {view === "briefing" && briefing ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4" role="tabpanel" aria-label="Trace and diff briefing">
+          {briefing}
+        </div>
+      ) : (
+        <Conversation className="min-h-0">
+          <ConversationContent className="gap-5 px-4 py-4">
+            {agent.messages.length === 0 ? (
+              isResuming ? (
+                <ConversationEmptyState>
+                  <div className="flex items-center gap-2 font-mono text-[13px] text-ink-muted">
+                    <Spinner /> Replaying session from its durable log…
+                  </div>
+                </ConversationEmptyState>
+              ) : (
+                <ConversationEmptyState
+                  className="min-h-[32vh]"
+                  icon={
+                    <div className="tt-well flex size-14 items-center justify-center rounded-xl">
+                      <Bot className="size-6 text-ink-muted" aria-hidden />
+                    </div>
+                  }
+                  title="Start a live session"
+                  description={
+                    <span className="mx-auto block max-w-xs text-[13.5px] leading-relaxed text-ink-muted">
+                      Pick a scenario above or type a message. Every turn becomes a durable trace you can scrub, fork,
+                      diff, and export as an <span className="font-mono text-ink">eve eval</span>.
+                    </span>
+                  }
+                />
+              )
+            ) : (
+              agent.messages.map((message, index) => (
+                <MessageBlock
+                  key={message.id}
+                  message={message}
+                  next={agent.messages[index + 1]}
+                  messages={agent.messages}
+                  agent={agent}
+                  disabled={isResuming}
+                  onInspectTurn={onInspectTurn}
+                />
+              ))
+            )}
+          </ConversationContent>
+          <ConversationScrollButton className="border-rule bg-sheet text-ink" />
+        </Conversation>
+      )}
+
+      <div className="border-t border-hair bg-stage px-4 py-3">
         <ActivityStrip activity={current} status={agent.status} />
         {errorText ? (
           <div className="mb-2">
@@ -290,16 +334,16 @@ export function AgentPane({
                 ? "Catching up on this session…"
                 : turn
                   ? "Steer the running turn…"
-                  : "Ask the agent anything · Enter to send, Shift+Enter for a newline"
+                  : "Ask the agent anything. Enter sends, Shift+Enter adds a line."
             }
-            className="field-sizing-fixed min-h-[44px] flex-1 resize-none border-hairline-strong bg-canvas text-[13px] md:text-[13px]"
+            className="field-sizing-fixed min-h-[44px] flex-1 resize-none border-rule bg-white text-[14px] text-ink placeholder:text-ink-faint md:text-[14px]"
           />
           <Button
             type="submit"
             variant="primary"
             loading={sending}
             disabled={isResuming || draft.trim().length === 0}
-            icon={<SendHorizontal className="size-3.5" />}
+            icon={<SendHorizontal className="size-3.5" aria-hidden />}
             className="h-[44px]"
           >
             {turn ? "Steer" : "Send"}
@@ -307,6 +351,35 @@ export function AgentPane({
         </form>
       </div>
     </section>
+  );
+}
+
+function ViewTab({
+  selected,
+  onSelect,
+  icon,
+  children,
+}: {
+  readonly selected: boolean;
+  readonly onSelect: () => void;
+  readonly icon: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={selected}
+      data-selected={selected ? "" : undefined}
+      onClick={onSelect}
+      className={cx(
+        "tt-tab inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 border-r border-hair px-2 py-2.5 text-[13.5px] whitespace-nowrap last:border-r-0",
+        selected ? "bg-sheet font-semibold text-ink" : "bg-transparent font-medium text-ink-muted hover:text-ink",
+      )}
+    >
+      {icon}
+      {children}
+    </button>
   );
 }
 
@@ -337,7 +410,7 @@ function ActivityStrip({ activity: current, status }: { readonly activity: Activ
     case "waiting-on-interaction":
       label = (
         <>
-          <ShieldCheck className="size-3" /> waiting on you · {current.interactions.length} open
+          <ShieldCheck className="size-3" /> waiting on you, {current.interactions.length} open
         </>
       );
       break;
@@ -353,18 +426,18 @@ function ActivityStrip({ activity: current, status }: { readonly activity: Activ
       break;
   }
   return (
-    <div className="mb-2 flex h-4 items-center justify-between font-mono text-[10px] uppercase tracking-wider text-ink-faint">
+    <div className="mb-2 flex h-4 items-center justify-between font-mono text-[12px] text-ink-muted">
       <span className="flex items-center gap-1.5">
         {label ? (
           <>
-            <Spinner className="size-3 text-brand" />
+            <Spinner className="size-3 text-teal" />
             {label}
           </>
         ) : (
-          <span>ready</span>
+          <span>Ready</span>
         )}
       </span>
-      <span>status · {status}</span>
+      <span>Agent {status}</span>
     </div>
   );
 }
@@ -417,16 +490,16 @@ function TurnCheckpoint({
   }, [messages, turnId]);
   const range = steps ? (steps.first === steps.last ? `step ${steps.first}` : `steps ${steps.first}–${steps.last}`) : "turn";
   return (
-    <Checkpoint className="font-mono text-[10px] text-ink-faint">
-      <CheckpointIcon className="size-3.5 text-violet-300" />
+    <Checkpoint className="font-mono text-[12px] text-ink-muted">
+      <CheckpointIcon className="size-3.5 text-olive" />
       <CheckpointTrigger
         size="sm"
-        className="h-6 shrink-0 gap-1 px-1.5 font-mono text-[10px] text-ink-faint hover:text-ink"
+        className="h-7 shrink-0 gap-1 px-1.5 font-mono text-[12px] text-ink-muted hover:text-ink"
         tooltip="Open this turn's trace to fork any of its steps"
         onClick={onInspect}
         disabled={!onInspect}
       >
-        <RotateCcwClock className="size-3" /> Checkpoint · {range} forkable
+        <RotateCcwClock className="size-3" aria-hidden /> Checkpoint: {range} forkable
       </CheckpointTrigger>
     </Checkpoint>
   );
@@ -452,31 +525,31 @@ function MessageView({
       <Message from="user">
         <MessageContent
           className={cx(
-            "max-w-[88%] border border-hairline-strong bg-raised px-3 py-2 text-[13px] leading-relaxed group-[.is-user]:bg-raised group-[.is-user]:px-3 group-[.is-user]:py-2",
-            status === "failed" && "border-rose-900",
+            "max-w-[88%] border border-hair bg-well px-3 py-2 text-[14px] leading-relaxed text-ink group-[.is-user]:bg-well group-[.is-user]:px-3 group-[.is-user]:py-2 group-[.is-user]:text-ink",
+            status === "failed" && "border-ruby",
             status === "submitted" && "opacity-70",
           )}
         >
           {scenario ? (
-            <Badge className="mb-1 w-fit border-brand/40 text-sky-300">scenario · {scenario[1]}</Badge>
+            <Badge className="mb-1 w-fit border-teal/50 text-teal">scenario {scenario[1]}</Badge>
           ) : null}
           <p className="whitespace-pre-wrap">{scenario ? text.slice(scenario[0].length) : text}</p>
-          {status === "failed" ? <p className="mt-1 font-mono text-[10px] text-rose-300">failed to send</p> : null}
+          {status === "failed" ? <p className="mt-1 font-mono text-[12px] text-ruby">Failed to send</p> : null}
         </MessageContent>
       </Message>
     );
   }
   return (
     <Message from="assistant" className="max-w-full flex-row gap-2.5">
-      <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border border-hairline bg-canvas">
-        <Bot className="size-3.5 text-ink-muted" />
+      <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border border-hair bg-stage">
+        <Bot className="size-3.5 text-ink-muted" aria-hidden />
       </div>
       <MessageContent className="min-w-0 flex-1 gap-2">
         {message.parts.map((part, index) => (
           <PartView key={partKey(part, index)} part={part} agent={agent} disabled={disabled} />
         ))}
         {message.parts.length === 0 && status === "streaming" ? (
-          <Shimmer as="span" className="font-mono text-[11px]" duration={1.5}>
+          <Shimmer as="span" className="font-mono text-[12px]" duration={1.5}>
             working…
           </Shimmer>
         ) : null}
@@ -509,16 +582,16 @@ function PartView({
         <Reasoning
           isStreaming={part.state === "streaming"}
           defaultOpen={part.state === "streaming"}
-          className="mb-0 rounded-md border border-violet-500/20 bg-violet-500/[0.04] px-2.5 py-1.5"
+          className="mb-0 rounded-lg border border-hair bg-stage px-2.5 py-1.5"
         >
-          <ReasoningTrigger className="font-mono text-[10px] uppercase tracking-wider text-violet-300 hover:text-violet-200" />
-          <ReasoningContent className="mt-2 text-xs leading-relaxed text-ink-muted">{part.text}</ReasoningContent>
+          <ReasoningTrigger className="font-mono text-[12px] text-ink-muted hover:text-ink" />
+          <ReasoningContent className="mt-2 text-[13px] leading-relaxed text-ink-muted">{part.text}</ReasoningContent>
         </Reasoning>
       );
     case "file":
       return (
         <Badge>
-          file · {part.filename ?? part.mediaType}
+          file {part.filename ?? part.mediaType}
           {part.url ? (
             <a href={part.url} target="_blank" rel="noreferrer" className="underline">
               open
@@ -537,7 +610,7 @@ function PartView({
 function TextPart({ text, streaming }: { readonly text: string; readonly streaming: boolean }) {
   const segments = useMemo(() => extractJsonRenderSpecs(text), [text]);
   return (
-    <div className="space-y-3 text-[13px] leading-relaxed text-ink">
+    <div className="space-y-3 text-[14px] leading-relaxed text-ink">
       {segments.map((segment, index) => {
         const last = index === segments.length - 1;
         switch (segment.kind) {
@@ -549,23 +622,23 @@ function TextPart({ text, streaming }: { readonly text: string; readonly streami
             );
           case "spec":
             return (
-              <div key={index} className="rounded-md border border-hairline bg-canvas p-3">
+              <div key={index} className="rounded-lg border border-hair bg-stage p-3">
                 <GenUiRenderer spec={segment.spec} />
               </div>
             );
           case "pending":
             return (
-              <Shimmer key={index} as="div" className="font-mono text-[11px]" duration={1.5}>
+              <Shimmer key={index} as="div" className="font-mono text-[12px]" duration={1.5}>
                 Rendering generative UI…
               </Shimmer>
             );
           case "invalid":
             return (
-              <details key={index} className="rounded-md border border-rose-900/60 bg-rose-950/20 px-3 py-2 text-xs">
-                <summary className="cursor-pointer font-mono text-[11px] text-rose-300">
+              <details key={index} className="rounded-lg border border-ruby/40 bg-[#fbeef0] px-3 py-2 text-[13px]">
+                <summary className="cursor-pointer font-mono text-[12px] text-ruby">
                   json-render block didn't validate
                 </summary>
-                <p className="mt-1 font-mono text-[10px] text-rose-200/80">{segment.error}</p>
+                <p className="mt-1 font-mono text-[12px] text-ruby">{segment.error}</p>
               </details>
             );
         }
@@ -591,7 +664,7 @@ function ToolCallView({
 
   return (
     <div className="space-y-2">
-      <Tool className="mb-0 border-hairline bg-canvas">
+      <Tool className="mb-0 border-hair bg-sheet">
         <ToolHeader
           className="px-2.5 py-1.5"
           title={part.label || part.name}
@@ -600,20 +673,20 @@ function ToolCallView({
           statusLabel={part.state}
           icon={
             isSubagent ? (
-              <Bot className="size-3.5 shrink-0 text-cyan-300" />
+              <Bot className="size-3.5 shrink-0 text-ink-muted" aria-hidden />
             ) : (
-              <Wrench className="size-3.5 shrink-0 text-sky-300" />
+              <Wrench className="size-3.5 shrink-0 text-teal" aria-hidden />
             )
           }
           meta={
             <>
-              {isCodeMode ? <Badge className="border-emerald-500/40 text-emerald-300">code-mode</Badge> : null}
-              {isSubagent ? <Badge className="border-cyan-400/40 text-cyan-300">subagent</Badge> : null}
-              {insideVm ? <Badge className="border-emerald-500/30 text-emerald-400/80">in vm</Badge> : null}
+              {isCodeMode ? <Badge className="border-olive/50 text-olive">code mode</Badge> : null}
+              {isSubagent ? <Badge className="border-rule text-ink-muted">subagent</Badge> : null}
+              {insideVm ? <Badge className="border-olive/40 text-olive">in VM</Badge> : null}
             </>
           }
         />
-        <ToolContent className="border-t border-hairline">
+        <ToolContent className="border-t border-hair">
           <ToolInput input={input ?? null} className="p-2.5" />
           {settled ? (
             <ToolOutput output={part.output} errorText={part.error?.message} className="p-2.5 pt-0" />
@@ -689,36 +762,36 @@ function ApprovalView({
       state={state}
       className={cx(
         "border px-3 py-2.5",
-        settled ? "border-hairline bg-canvas" : "border-fuchsia-500/40 bg-fuchsia-500/[0.05]",
+        settled ? "border-hair bg-stage" : "border-orange/60 bg-[#fbf1ea]",
       )}
     >
-      <div className="col-span-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-fuchsia-300">
+      <div className="col-span-2 flex items-center gap-1.5 font-mono text-[12px] font-semibold text-orange-t">
         <ShieldCheck className="size-3" />
-        {request.title ?? "Approval required · ctx.ask"}
+        {request.title ?? "Approval required (ctx.ask)"}
         {!settled && interaction.answer !== undefined ? (
-          <span className="ml-auto flex items-center gap-1 normal-case tracking-normal text-ink-faint">
+          <span className="ml-auto flex items-center gap-1 font-normal text-ink-muted">
             <Spinner className="size-3" /> answer submitted
           </span>
         ) : null}
       </div>
-      <ConfirmationTitle className="col-span-2 whitespace-pre-wrap text-[13px] leading-relaxed text-ink">
+      <ConfirmationTitle className="col-span-2 whitespace-pre-wrap text-[14px] leading-relaxed text-ink">
         {request.prompt}
       </ConfirmationTitle>
       {interaction.call ? (
-        <div className="col-span-2 truncate font-mono text-[10px] text-ink-faint">about call · {interaction.call.name}</div>
+        <div className="col-span-2 truncate font-mono text-[12px] text-ink-muted">About call {interaction.call.name}</div>
       ) : null}
       <ConfirmationRequest>
-        <p className="col-span-2 font-mono text-[10px] text-ink-faint">The turn is paused until you answer.</p>
+        <p className="col-span-2 text-[12.5px] text-ink-muted">The turn is paused until you answer.</p>
       </ConfirmationRequest>
       <ConfirmationAccepted>
-        <p className="col-span-2 flex items-center gap-1.5 font-mono text-[11px] text-emerald-300">
-          <Check className="size-3.5" /> Approved{answered ? ` · ${answered}` : ""}
+        <p className="col-span-2 flex items-center gap-1.5 font-mono text-[12.5px] text-teal">
+          <Check className="size-3.5" aria-hidden /> Approved{answered ? `: ${answered}` : ""}
         </p>
       </ConfirmationAccepted>
       <ConfirmationRejected>
-        <p className="col-span-2 flex items-center gap-1.5 font-mono text-[11px] text-rose-300">
+        <p className="col-span-2 flex items-center gap-1.5 font-mono text-[12.5px] text-ruby">
           <TriangleExclamationPoint className="size-3.5" /> {interaction.outcome ?? "Rejected"}
-          {answered ? ` · ${answered}` : ""}
+          {answered ? `: ${answered}` : ""}
         </p>
       </ConfirmationRejected>
       <ConfirmationActions className="col-span-2">
@@ -729,14 +802,14 @@ function ApprovalView({
             disabled={disabled || submitting !== null}
             title={option.description}
             onClick={() => void respond(option.id)}
-            className="h-7 px-2.5 text-xs"
+            className="h-8 px-3 text-[13px]"
           >
             {submitting === option.id ? <Spinner className="size-3" /> : null}
             {option.label}
           </ConfirmationAction>
         ))}
       </ConfirmationActions>
-      {error ? <p className="col-span-2 font-mono text-[10px] text-rose-300">{error}</p> : null}
+      {error ? <p className="col-span-2 font-mono text-[12px] text-ruby">{error}</p> : null}
     </Confirmation>
   );
 }
@@ -775,21 +848,21 @@ function InteractionView({
   if (request.kind === "sign-in") {
     const signIn = request.signIn;
     return (
-      <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.05] px-3 py-2 text-xs">
-        <div className="font-medium text-amber-200">Sign in to {signIn?.displayName ?? signIn?.name ?? "continue"}</div>
+      <div className="rounded-lg border border-orange/60 bg-[#fbf1ea] px-3 py-2 text-[13px]">
+        <div className="font-semibold text-ink">Sign in to {signIn?.displayName ?? signIn?.name ?? "continue"}</div>
         <p className="mt-1 text-ink-muted">{signIn?.instructions ?? request.prompt}</p>
-        {signIn?.userCode ? <code className="mt-1 block font-mono text-amber-100">{signIn.userCode}</code> : null}
+        {signIn?.userCode ? <code className="mt-1 block font-mono text-ink">{signIn.userCode}</code> : null}
         {signIn?.url && !settled ? (
           <a
             href={signIn.url}
             target="_blank"
             rel="noreferrer"
-            className="mt-2 inline-flex h-7 items-center rounded-md border border-amber-500/40 px-2.5 text-amber-100 hover:bg-amber-500/10"
+            className="mt-2 inline-flex h-8 items-center rounded-lg border border-ink bg-ink px-3 font-semibold text-sheet hover:bg-[#2e2f2a]"
           >
             Open sign-in
           </a>
         ) : null}
-        {settled ? <div className="mt-1 font-mono text-[10px] text-ink-faint">{interaction.outcome}</div> : null}
+        {settled ? <div className="mt-1 font-mono text-[12px] text-ink-muted">{interaction.outcome}</div> : null}
       </div>
     );
   }
@@ -799,28 +872,28 @@ function InteractionView({
       disabled={disabled || settled}
       className={cx(
         "rounded-md border px-3 py-2.5",
-        settled ? "border-hairline bg-canvas" : "border-fuchsia-500/40 bg-fuchsia-500/[0.05]",
+        settled ? "border-hair bg-stage" : "border-orange/60 bg-[#fbf1ea]",
       )}
     >
       <legend className="sr-only">{request.kind === "approval" ? "Approval required" : "Question"}</legend>
-      <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-fuchsia-300">
+      <div className="flex items-center gap-1.5 font-mono text-[12px] font-semibold text-orange-t">
         <ShieldCheck className="size-3" />
-        {request.title ?? (request.kind === "approval" ? "Approval required · ctx.ask" : "Question · ctx.ask")}
+        {request.title ?? (request.kind === "approval" ? "Approval required (ctx.ask)" : "Question (ctx.ask)")}
         {settled ? (
-          <span className="ml-auto text-ink-faint">
+          <span className="ml-auto font-normal text-ink-muted">
             {interaction.outcome ?? "settled"}
-            {interaction.answer?.optionId ? ` · ${interaction.answer.optionId}` : ""}
+            {interaction.answer?.optionId ? `: ${interaction.answer.optionId}` : ""}
           </span>
         ) : pendingAnswer ? (
-          <span className="ml-auto flex items-center gap-1 text-ink-faint">
+          <span className="ml-auto flex items-center gap-1 font-normal text-ink-muted">
             <Spinner className="size-3" /> answer submitted
           </span>
         ) : null}
       </div>
-      <p className="mt-1.5 whitespace-pre-wrap text-[13px] leading-relaxed text-ink">{request.prompt}</p>
+      <p className="mt-1.5 whitespace-pre-wrap text-[14px] leading-relaxed text-ink">{request.prompt}</p>
       {interaction.call ? (
-        <div className="mt-1 truncate font-mono text-[10px] text-ink-faint">
-          about call · {interaction.call.name}
+        <div className="mt-1 truncate font-mono text-[12px] text-ink-muted">
+          About call {interaction.call.name}
         </div>
       ) : null}
       {!settled ? (
@@ -859,14 +932,14 @@ function InteractionView({
             onChange={(event) => setFreeform(event.target.value)}
             placeholder="Type an answer…"
             aria-label="Free-text answer"
-            className="h-7 flex-1 rounded-md border border-hairline-strong bg-canvas px-2 text-xs focus:border-zinc-500 focus:outline-none"
+            className="h-8 flex-1 rounded-md border border-rule bg-white px-2 text-[13px] text-ink"
           />
           <Button size="sm" type="submit" loading={submitting === "__text"} disabled={!freeform.trim() || submitting !== null}>
             Answer
           </Button>
         </form>
       ) : null}
-      {error ? <p className="mt-1.5 font-mono text-[10px] text-rose-300">{error}</p> : null}
+      {error ? <p className="mt-1.5 font-mono text-[12px] text-ruby">{error}</p> : null}
     </fieldset>
   );
 }

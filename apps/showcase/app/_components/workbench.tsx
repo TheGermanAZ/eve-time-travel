@@ -4,14 +4,16 @@ import { activeTurn } from "eve/events";
 import { useEveAgent } from "eve/react";
 import { createAgent, registerTools } from "@ui-sdk/react/agent";
 import type { TraceRecord } from "eve-time-travel/contracts";
-import { Cpu } from "lucide-react";
+import { Cloud, HardDrive, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage } from "../_lib/api";
-import { DEBUGGER_SUBAGENT } from "../_lib/format";
+import { DEBUGGER_SUBAGENT, formatRelative, shortId } from "../_lib/format";
 import { useInvalidateTraces, useTracesQuery } from "../_lib/queries";
+import { runOutcome } from "../_lib/steps";
 import { AgentPane } from "./agent-pane";
+import { TraceBriefing } from "./briefing";
 import { Inspector } from "./inspector";
-import { Badge } from "./ui";
+import { Button, Lamp, StationGlyph } from "./ui";
 
 /**
  * Rewrites query params without going through the Next.js router: Next patches
@@ -152,56 +154,127 @@ export function Workbench({
     [agent],
   );
 
+  const [replayStep, setReplayStep] = useState<number | null>(null);
+  const selectedTrace = traces.find((trace) => trace.sessionId === selectedId);
+  const outcome = selectedTrace ? runOutcome(selectedTrace.status) : null;
+  const agentLamp =
+    agent.status === "busy"
+      ? { tone: "ok" as const, busy: true, label: "Agent working" }
+      : agent.status === "resuming"
+        ? { tone: "wait" as const, busy: true, label: "Agent catching up" }
+        : { tone: "wait" as const, busy: false, label: "Agent idle" };
+
   return (
-    <div className="flex h-dvh min-h-0 flex-col">
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-hairline bg-canvas px-4">
-        <div className="flex items-center gap-2.5">
-          <svg viewBox="0 0 24 24" className="size-4 fill-ink" aria-hidden>
-            <path d="M12 2 22 20H2z" />
-          </svg>
-          <span className="text-ink-faint">/</span>
-          <span className="text-sm font-semibold tracking-tight">eve-time-travel</span>
-          <Badge>devtools</Badge>
-        </div>
-        <div className="flex items-center gap-3 font-mono text-[11px] text-ink-faint">
-          <span className="hidden items-center gap-1.5 sm:flex">
-            <Cpu className="size-3.5" /> AI Gateway · Workflow · Blob · Code Mode
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span
-              className={
-                agent.status === "busy"
-                  ? "size-1.5 animate-pulse rounded-full bg-sky-400"
-                  : agent.status === "resuming"
-                    ? "size-1.5 animate-pulse rounded-full bg-amber-400"
-                    : "size-1.5 rounded-full bg-emerald-400"
+    <div className="min-h-dvh bg-stage">
+      <header className="tt-aluminum sticky top-0 z-20 border-b border-hair">
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-x-5 gap-y-2.5 px-4 py-3">
+          <div className="min-w-0">
+            <h1 className="text-[20px] leading-tight font-semibold tracking-tight sm:text-[22px]">
+              eve time travel
+              {selectedId ? (
+                <code className="ml-1.5 font-mono text-[0.78em] font-medium text-ink-muted">{shortId(selectedId)}</code>
+              ) : null}
+            </h1>
+            <p className="mt-0.5 max-w-[62ch] text-[14px] text-ink-muted">
+              Scrub a run, fork it at any step, and pin the fix as an eval.
+            </p>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <label htmlFor="tt-session-switcher" className="sr-only">
+              Run on the instrument
+            </label>
+            <select
+              id="tt-session-switcher"
+              value={selectedId ?? ""}
+              onChange={(event) => {
+                if (event.target.value) selectTrace(event.target.value);
+              }}
+              disabled={traces.length === 0}
+              className="h-9 max-w-[min(22rem,80vw)] min-w-0 truncate rounded-lg border border-rule bg-sheet px-2.5 font-mono text-[13px] text-ink shadow-[inset_0_1px_0_#fff] disabled:text-ink-muted"
+            >
+              {traces.length === 0 ? <option value="">{tracesQuery.isFetching ? "Loading runs…" : "No runs yet"}</option> : null}
+              {selectedId && !traces.some((trace) => trace.sessionId === selectedId) ? (
+                <option value={selectedId}>{shortId(selectedId)}</option>
+              ) : null}
+              {traces.map((trace) => (
+                <option key={trace.sessionId} value={trace.sessionId}>
+                  {trace.fork ? `fork at ${trace.fork.branchStepIndex}: ` : ""}
+                  {trace.scenarioTag ? `[${trace.scenarioTag}] ` : ""}
+                  {trace.title} ({shortId(trace.sessionId)}, {trace.status}, {formatRelative(trace.updatedAt)})
+                  {trace.sessionId === liveSessionId ? ", live" : ""}
+                  {trace.isSample ? ", sample" : ""}
+                </option>
+              ))}
+            </select>
+            <Button
+              size="sm"
+              variant="secondary"
+              aria-label="Refresh runs"
+              title={storage === "vercel-blob" ? "Traces stored in Vercel Blob" : storage === "local" ? "Traces stored on the local disk" : undefined}
+              loading={tracesQuery.isFetching}
+              icon={
+                storage === "vercel-blob" ? (
+                  <Cloud className="size-3.5" aria-hidden />
+                ) : storage === "local" ? (
+                  <HardDrive className="size-3.5" aria-hidden />
+                ) : (
+                  <RefreshCw className="size-3.5" aria-hidden />
+                )
               }
-            />
-            agent {agent.status}
-          </span>
+              onClick={refreshTraces}
+            >
+              Refresh
+            </Button>
+            <div className="flex flex-wrap gap-2" aria-live="polite">
+              <Lamp tone={replayStep !== null ? "ok" : agentLamp.tone} busy={replayStep !== null || agentLamp.busy}>
+                {replayStep !== null ? `Replaying step ${replayStep}` : agentLamp.label}
+              </Lamp>
+              {outcome && selectedTrace ? (
+                <Lamp
+                  tone={outcome.tone}
+                  icon={
+                    <StationGlyph
+                      state={
+                        selectedTrace.status === "completed"
+                          ? "completed"
+                          : selectedTrace.status === "paused"
+                            ? "pending"
+                            : selectedTrace.status === "running"
+                              ? "running"
+                              : "incomplete"
+                      }
+                    />
+                  }
+                >
+                  {outcome.label}
+                </Lamp>
+              ) : null}
+            </div>
+          </div>
         </div>
       </header>
 
-      <main className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(360px,5fr)_7fr]">
-        <div className="min-h-[70vh] border-b border-hairline lg:min-h-0 lg:border-r lg:border-b-0">
+      <main className="mx-auto grid max-w-[1600px] grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(360px,5fr)_8fr]">
+        <div className="h-[78vh] min-h-[520px] lg:sticky lg:top-[92px] lg:h-[calc(100dvh-108px)]">
           <AgentPane
             agent={agent}
             onNewSession={startNewSession}
             onInspectTurn={liveSessionId ? () => selectTrace(liveSessionId) : undefined}
+            briefing={<TraceBriefing sessionId={selectedId} />}
           />
         </div>
-        <div className="min-h-[80vh] lg:min-h-0">
+        <div className="min-w-0">
           <Inspector
-            traces={traces}
-            storage={storage}
-            loading={tracesQuery.isFetching}
-            error={tracesError}
+            tracesCount={traces.length}
+            tracesLoading={tracesQuery.isFetching}
+            tracesError={tracesError}
             onRefresh={refreshTraces}
             selectedId={selectedId}
             onSelect={selectTrace}
             liveSessionId={liveSessionId}
             onAskDebugger={askDebugger}
             askDisabled={agent.status === "resuming"}
+            onReplayChange={setReplayStep}
           />
         </div>
       </main>
