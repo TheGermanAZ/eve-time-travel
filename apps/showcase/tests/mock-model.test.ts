@@ -108,7 +108,7 @@ describe("showcase mock model: the scenario buttons", () => {
     expect(run.toolResults[0]!.isError).toBe(true);
     expect(run.reply).toContain("query_error_logs failed for payments-worker");
     expect(run.reply).toContain("503");
-    expect(run.reply).toContain("Fork step 0");
+    expect(run.reply).toContain("Fork the failed query_error_logs step");
   });
 
   it("context bloat makes the direct bloated call, then one Code Mode program for the top 3", () => {
@@ -173,6 +173,14 @@ describe("showcase mock model: live forks", () => {
     }));
     expect(forkContextOf(messages)).toEqual({ override: { tool: "query_error_logs", output: { total: 3 } }, steering: "Be brief." });
     expect(forkContextOf([{ role: "user", text: "Use this result for x instead of calling it again:\n{}" }])).toEqual({});
+  });
+
+  it("reads an override that the prompt follows in the same message, and skips a truncated one", () => {
+    const [intro, override] = forkContext({ tool: "query_error_logs", output: { total: 3, note: "a } in a string" } });
+    const joined = [{ role: "user" as const, text: `${intro}\n\n${override}\n\n${prompt("flaky-api")}` }];
+    expect(forkContextOf(joined)).toEqual({ override: { tool: "query_error_logs", output: { total: 3, note: "a } in a string" } } });
+    const truncated = [{ role: "user" as const, text: `${intro}\n\n${override!.slice(0, -3)}…` }];
+    expect(forkContextOf(truncated)).toEqual({});
   });
 
   it("uses a patched tool output instead of calling the tool, and acknowledges the steering", () => {

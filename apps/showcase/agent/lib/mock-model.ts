@@ -141,17 +141,48 @@ export function forkContextOf(messages: MockModelRequest["messages"]): ForkConte
   let override: ForkContext["override"];
   const marker = /Use this result for (\S+) instead of calling it again:\n/.exec(text);
   if (marker) {
-    const rest = text.slice(marker.index + marker[0].length);
-    const end = rest.search(/\n\s*\nGuidance for this run:/);
-    const json = (end === -1 ? rest : rest.slice(0, end)).trim();
-    try {
-      override = { tool: marker[1]!, output: JSON.parse(json) as unknown };
-    } catch {
-      // The channel truncates very large overrides; an unparseable one is ignored.
-    }
+    const json = leadingJson(text.slice(marker.index + marker[0].length));
+    if (json !== undefined) override = { tool: marker[1]!, output: json };
   }
   const steering = /Guidance for this run: ([^\n]+)/.exec(text)?.[1]?.trim();
   return { ...(override ? { override } : {}), ...(steering ? { steering } : {}) };
+}
+
+/**
+ * Parses the JSON value at the start of `text` and ignores whatever follows it (more context,
+ * or the prompt itself). Returns undefined when it doesn't parse, as for an override the channel
+ * truncated.
+ */
+function leadingJson(text: string): unknown {
+  const start = text.search(/\S/);
+  if (start === -1) return undefined;
+  let end = text.length;
+  if (text[start] === "{" || text[start] === "[") {
+    let depth = 0;
+    let inString = false;
+    for (let index = start; index < text.length; index += 1) {
+      const char = text[index];
+      if (inString) {
+        if (char === "\\") index += 1;
+        else if (char === '"') inString = false;
+      } else if (char === '"') inString = true;
+      else if (char === "{" || char === "[") depth += 1;
+      else if (char === "}" || char === "]") {
+        depth -= 1;
+        if (depth === 0) {
+          end = index + 1;
+          break;
+        }
+      }
+    }
+  } else {
+    end = text.indexOf("\n", start) === -1 ? text.length : text.indexOf("\n", start);
+  }
+  try {
+    return JSON.parse(text.slice(start, end)) as unknown;
+  } catch {
+    return undefined;
+  }
 }
 
 export function respond(request: MockModelRequest): Reply {
@@ -258,7 +289,8 @@ function scenarioReply(scenario: ScenarioId, tools: ScriptTools): Reply {
           "",
           "I have no log data for this run, so I won't guess at a cause.",
           "",
-          `**Fork step 0** (query_error_logs) in Time Travel: replace its output with a healthy response and the run continues from there.`,
+          // Step numbers count every call in the session, which this turn can't see; name the call.
+          `**Fork the failed query_error_logs step** in Time Travel: open this turn's checkpoint, select that step, press F, and replace its output with a healthy response. The run continues from there.`,
         ].join("\n");
       }
       const output = asRecord(logs.output);
