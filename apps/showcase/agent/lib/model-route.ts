@@ -67,11 +67,15 @@ const GATEWAY_FORK_MODELS: readonly ForkModelOption[] = [
   { id: "anthropic/claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
 ];
 
-/** Without the gateway only Claude models run, so GPT-6 Luna isn't offered. */
+/**
+ * Without the gateway only Claude models run, so GPT-6 Luna isn't offered. The IDs use the form eve
+ * records a direct Claude model under in traces (`anthropic/claude-opus-5.5`), so a fork's lane
+ * names its model the way the run's header does.
+ */
 const ANTHROPIC_FORK_MODELS: readonly ForkModelOption[] = [
-  { id: "anthropic/claude-opus-5-5", label: "Claude Opus 5.5" },
-  { id: "anthropic/claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-  { id: "anthropic/claude-haiku-5-5", label: "Claude Haiku 5.5" },
+  { id: "anthropic/claude-opus-5.5", label: "Claude Opus 5.5" },
+  { id: "anthropic/claude-sonnet-5.5", label: "Claude Sonnet 5.5" },
+  { id: "anthropic/claude-haiku-5.5", label: "Claude Haiku 5.5" },
 ];
 
 /** The models the fork form offers in "Model". */

@@ -239,12 +239,45 @@ Walkthrough (keyboard shortcuts work when focus isn't in a text field; click the
     a rollback”". Close the sheet: the lane turns *completed*.
 13. **Ask the debugger.** Press `F` and click **Ask the debugger**. The session runs
     `time_travel__inspect_trace` on the run and replies with Run, Root cause, Evidence, Fix to try,
-    and Verification. Offline, the scripted model runs that tool itself; with a gateway key, the
+    and Verification. Offline, the scripted model runs that tool itself; with a real model key, the
     `time_travel__debugger` subagent does the analysis.
 14. **Briefing.** In the session sheet, open **Trace and diff briefing** for the generated report
     of the selected run and its fork.
 15. **Your runs.** Open the trace picker again: each scenario is a run (newest first, with its fork
     count), and the sample sits at the bottom.
+
+## Run against Claude with an Anthropic key
+
+No AI Gateway key? An Anthropic API key is enough to run every flow on real Claude models:
+
+```bash
+echo 'ANTHROPIC_API_KEY=<your key>' >> apps/showcase/.env.local
+pnpm live            # http://localhost:3101; pnpm live --fresh starts again from the samples
+```
+
+`pnpm live` is `pnpm demo` without the mock: same port (`PORT` overrides), local JSON traces in
+`apps/showcase/.data/live/time-travel`. `pnpm dev` picks up the key too (port 3000, traces in
+`.data/time-travel`).
+
+`apps/showcase/agent/lib/model-route.ts` picks the backend once at startup:
+
+| Environment | Model calls |
+| --- | --- |
+| `SHOWCASE_MOCK_MODEL=1` or `EVE_EVALUATION=1` | The scripted mock, whatever keys are set |
+| `AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN` | AI Gateway, `auto()` routing between Opus and GPT-6 Luna (unchanged) |
+| Only `ANTHROPIC_API_KEY` | Anthropic API directly, through eve's `anthropic()` helper |
+
+With only the Anthropic key, the agent runs on Claude Opus 5.5 (set `SHOWCASE_ANTHROPIC_MODEL`,
+for example `claude-sonnet-5-5`, to change it), and so does the `time_travel__debugger`
+subagent. Compaction summarizes with the turn's model. There is no decider without the gateway, so
+nothing routes to a fast model on its own; the fork form's **Model** list offers Opus 5.5,
+Sonnet 5.5, and Haiku 5.5 instead of GPT-6 Luna, and a live fork runs on the model you pick there.
+
+What changes against the offline walkthrough: the model writes its own replies, so the wording,
+the order of tool calls, and the mitigation it proposes differ from the script. In **Gated patch**,
+for example, it may also read `payments-worker` telemetry and propose a `scale_out` there rather
+than a `config_patch` on `checkout-api`, and **Ask the debugger** delegates to the debugger
+subagent instead of calling `inspect_trace` itself.
 
 ## Local quickstart
 
@@ -261,7 +294,9 @@ Open <http://localhost:3000>. The inspector seeds two sample traces on first run
 trip planner and the counterfactual fork that fixes it. You can explore forks and diffs before
 running anything.
 
-Model calls go through the AI Gateway. Link the project once so local runs get credentials:
+Model calls go through the AI Gateway (or straight to Anthropic with only `ANTHROPIC_API_KEY`; see
+[Run against Claude](#run-against-claude-with-an-anthropic-key)). Link the project once so local
+runs get gateway credentials:
 
 ```bash
 cd apps/showcase
@@ -274,6 +309,7 @@ Useful scripts (run them from the repo root):
 | --- | --- |
 | `pnpm dev` | Build the extension and run the showcase (UI + agent) |
 | `pnpm demo` | The same, offline on port 3101 with the scripted mock model (see [Offline demo](#offline-demo)) |
+| `pnpm live` | The same on port 3101 with a real model, for example with only `ANTHROPIC_API_KEY` (see [Run against Claude](#run-against-claude-with-an-anthropic-key)) |
 | `pnpm test` | `@effect/vitest` suite for the extension (`store`, `runtime`, `contracts`, `diff`, `eval-codegen`) |
 | `pnpm typecheck` | Typecheck the extension and the showcase |
 | `pnpm eval` | Run `eve eval` against `apps/showcase/evals/` |

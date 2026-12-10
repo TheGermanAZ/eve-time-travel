@@ -48,7 +48,7 @@ describe("forkModelOptions", () => {
     expect(forkModelOptions("gateway").map((option) => option.label)).toContain("GPT-6 Luna");
     const direct = forkModelOptions("anthropic");
     expect(direct.map((option) => option.label)).toEqual(["Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5"]);
-    expect(direct.every((option) => anthropicModelId(option.id) === option.id.replace("anthropic/", ""))).toBe(true);
+    expect(direct.map((option) => anthropicModelId(option.id))).toEqual(["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
   });
 });
 
