@@ -372,11 +372,13 @@ function debuggerReply(
   if (detail.isError) return `I couldn't read trace ${sessionId}: ${errorText(detail.output)}`;
 
   const summary = asRecord(detail.output);
-  const steps = (summary.steps as Record<string, unknown>[] | undefined) ?? [];
+  // When the debugger is asked from the session it debugs, its own inspect_trace calls are steps too.
+  const steps = ((summary.steps as Record<string, unknown>[] | undefined) ?? []).filter(
+    (step) => !String(step.tool).startsWith("time_travel__"),
+  );
   const findings = (summary.findings as Record<string, unknown>[] | undefined) ?? [];
   const forks = (summary.forks as Record<string, unknown>[] | undefined) ?? [];
   const failed = steps.find((step) => step.status === "failed");
-  const heaviest = [...steps].sort((a, b) => Number(b.bytesInContext ?? 0) - Number(a.bytesInContext ?? 0))[0];
   const finding = findings[0];
   const suggested = asRecord(finding?.suggestedFork);
 
@@ -386,14 +388,15 @@ function debuggerReply(
     ? `${findingSteps.length === 1 ? "Step" : "Steps"} ${findingSteps.join(", ")}: ${String(finding.message)}`
     : failed
       ? `Step ${String(failed.stepIndex)} (${String(failed.tool)}) failed: ${String(failed.result)}.`
-      : `No failures, loops, or context spikes: the run ${String(summary.status)} as recorded.`;
-  const branch = suggested.branchStepIndex ?? failed?.stepIndex ?? heaviest?.stepIndex ?? 0;
-  const tool = suggested.overrideToolName ?? failed?.tool ?? heaviest?.tool;
-  const fix = suggested.injectedSteering
-    ? `fork at step ${String(branch)} with the steering “${String(suggested.injectedSteering)}”`
-    : tool
-      ? `fork at step ${String(branch)} and replace the ${String(tool)} output with the response it should have returned`
-      : `fork at step ${String(branch)} with a steering message`;
+      : "Nothing went wrong: no failed calls, retry loops, or context spikes.";
+  const branch = suggested.branchStepIndex ?? failed?.stepIndex;
+  const tool = suggested.overrideToolName ?? failed?.tool;
+  const fix =
+    branch === undefined
+      ? `nothing needs fixing. To explore an alternative, fork at step ${String(steps.at(-1)?.stepIndex ?? 0)} with a steering message or another model.`
+      : suggested.injectedSteering
+        ? `fork at step ${String(branch)} with the steering “${String(suggested.injectedSteering)}”. Press F in Time Travel at step ${String(branch)} to set it up.`
+        : `fork at step ${String(branch)} and replace the ${String(tool ?? "tool")} output with the response it should have returned. Press F in Time Travel at step ${String(branch)} to set it up.`;
 
   return [
     `**Run:** ${String(summary.sessionId)}, “${String(summary.title)}” (${String(summary.status)}, ${plural(steps.length, "step")}, ${String(summary.totalTokens)} tokens).`,
@@ -406,7 +409,7 @@ function debuggerReply(
       .map((step) => `- Step ${String(step.stepIndex)}: ${String(step.tool)} ${String(step.status)}${step.bytesInContext ? `, ${kb(Number(step.bytesInContext))} into context` : ""}.`),
     ...(steps.length === 0 ? ["- The run made no tool calls."] : []),
     "",
-    `**Fix to try:** ${fix}. Press F in Time Travel at step ${String(branch)} to set it up.`,
+    `**Fix to try:** ${fix}`,
     "",
     `**Verification:** ${
       forks.length > 0

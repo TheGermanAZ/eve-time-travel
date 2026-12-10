@@ -230,6 +230,23 @@ describe("showcase mock model: ask the debugger", () => {
     expect(run.reply).toContain("1 step, 2068 tokens");
   });
 
+  it("says nothing needs fixing for a clean run, ignoring its own inspect_trace steps", () => {
+    const clean = {
+      ...summary,
+      status: "running",
+      findings: [],
+      steps: [
+        { stepIndex: 0, tool: "fetch_service_telemetry", status: "completed", bytesInContext: 900 },
+        { stepIndex: 1, tool: "time_travel__inspect_trace", status: "running" },
+      ],
+    };
+    const run = drive('Use the time_travel__debugger subagent to analyze trace "session_flaky".', () => clean);
+    expect(run.reply).toContain("**Root cause:** Nothing went wrong");
+    expect(run.reply).toContain("nothing needs fixing");
+    expect(run.reply).toContain("1 step,");
+    expect(run.reply).not.toContain("Step 1: time_travel__inspect_trace");
+  });
+
   it("without a trace id, lists traces and debugs the failed one", () => {
     const run = drive("Ask time_travel__debugger what went wrong lately.", (call) =>
       call.input.sessionId
