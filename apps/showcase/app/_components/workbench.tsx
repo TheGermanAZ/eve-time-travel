@@ -76,10 +76,13 @@ export function Workbench({
   initialSessionId,
   initialTraceId,
   initialForkId,
+  initialSheetOpen = false,
 }: {
   readonly initialSessionId?: string;
   readonly initialTraceId?: string;
   readonly initialForkId?: string;
+  /** `?sheet=open`: start with the session sheet open, as a live fork's "Answer it" link does. */
+  readonly initialSheetOpen?: boolean;
 }) {
   ensureDemoVisitorCookie();
   useUiAgentBridge();
@@ -90,8 +93,8 @@ export function Workbench({
   const [selectedId, setSelectedId] = useState<string | null>(initialTraceId ?? null);
   const userPicked = useRef(initialTraceId !== undefined);
   const timers = useRef<number[]>([]);
-  const [sessionOpen, setSessionOpen] = useState(false);
-  const [sessionMounted, setSessionMounted] = useState(false);
+  const [sessionOpen, setSessionOpen] = useState(initialSheetOpen);
+  const [sessionMounted, setSessionMounted] = useState(initialSheetOpen);
 
   // A settled turn rewrites the live trace (and any diff or eval built from it): mark every time-travel query stale.
   const scheduleSettledRefresh = useCallback(() => {
@@ -146,6 +149,7 @@ export function Workbench({
 
   const openSession = useCallback((open: boolean) => {
     if (open) setSessionMounted(true);
+    else replaceQuery({ sheet: undefined });
     setSessionOpen(open);
   }, []);
 

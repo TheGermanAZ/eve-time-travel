@@ -102,6 +102,14 @@ export function RunStudio({
     () => [...(selected?.fork ? (parentDetail?.forks ?? EMPTY) : (detail?.forks ?? EMPTY))].sort(byCreated),
     [selected, parentDetail, detail],
   );
+  // A live fork runs in its own session and only its capture hook updates its trace: keep
+  // re-reading while one is still running or waiting for an approval.
+  const liveForkOpen = forkTraces.some((trace) => trace.status === "running" || trace.status === "paused");
+  useEffect(() => {
+    if (!liveForkOpen) return;
+    const timer = window.setInterval(() => void queryClient.invalidateQueries({ queryKey: traceKeys.all }), 2500);
+    return () => window.clearInterval(timer);
+  }, [liveForkOpen, queryClient]);
   const base = useMemo(() => (baseTrace ? buildTimeline(baseTrace) : null), [baseTrace]);
   const forkTimelines = useMemo(() => forkTraces.map(buildTimeline), [forkTraces]);
   const baseId = baseTrace?.sessionId ?? null;

@@ -766,6 +766,15 @@ function ApprovalView({
   );
 }
 
+/** "Answered: Reject" names the option picked; "accepted: reject" read as if the plan was accepted. */
+function settledLabel(interaction: Interaction): string {
+  const answer = interaction.answer;
+  const option = answer?.optionId ? interaction.request.options?.find((item) => item.id === answer.optionId) : undefined;
+  if (option) return `Answered: ${option.label}`;
+  if (answer?.text) return `Answered: ${answer.text}`;
+  return interaction.outcome ?? "settled";
+}
+
 function InteractionView({
   interaction,
   agent,
@@ -832,10 +841,7 @@ function InteractionView({
         <ShieldCheck className="size-3" />
         {request.title ?? (request.kind === "approval" ? "Approval required (ctx.ask)" : "Question (ctx.ask)")}
         {settled ? (
-          <span className="ml-auto font-normal text-ink-muted">
-            {interaction.outcome ?? "settled"}
-            {interaction.answer?.optionId ? `: ${interaction.answer.optionId}` : ""}
-          </span>
+          <span className="ml-auto font-normal text-ink-muted">{settledLabel(interaction)}</span>
         ) : pendingAnswer ? (
           <span className="ml-auto flex items-center gap-1 font-normal text-ink-muted">
             <Spinner className="size-3" /> answer submitted

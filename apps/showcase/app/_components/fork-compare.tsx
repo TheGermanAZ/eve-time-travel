@@ -93,6 +93,18 @@ export function ForkCompare({
               <>
                 Branches at step {lane.lineage.branchStepIndex}, where{" "}
                 <span className="tt-soft">{forkSentence(lane.lineage, diff)}</span>
+                {(diff?.forkStatus ?? lane.timeline?.trace.status) === "paused" ? (
+                  <>
+                    {" "}
+                    This live fork is waiting for an approval.{" "}
+                    <a
+                      className="tt-link"
+                      href={`?${new URLSearchParams({ session: lane.id, trace: base.trace.sessionId, fork: lane.id, sheet: "open" })}`}
+                    >
+                      Answer it in its session
+                    </a>
+                  </>
+                ) : null}
               </>
             ) : (
               <>
