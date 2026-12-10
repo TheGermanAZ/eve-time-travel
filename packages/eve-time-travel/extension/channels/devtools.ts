@@ -1,4 +1,4 @@
-import { Cause, Effect, Match, Schema, SchemaIssue } from "effect";
+import { Cause, Effect, Match, Option, Schema, SchemaIssue } from "effect";
 import { defineChannel, GET, POST } from "eve/channels";
 import { localDev, routeAuth, vercelOidc } from "eve/channels/auth";
 import {
@@ -22,7 +22,7 @@ import {
 } from "../lib/errors.js";
 import { generateEvalEffect } from "../lib/eval-codegen.js";
 import { buildCounterfactualForkEffect, forkSessionId } from "../lib/fork.js";
-import { runTimeTravel, type TimeTravelServices } from "../lib/runtime.js";
+import { runTimeTravel, SessionLockService, type TimeTravelServices } from "../lib/runtime.js";
 import { TraceStoreService } from "../lib/store.js";
 import { previewOf, safeStringify, truncate } from "../lib/trace-builder.js";
 
@@ -101,26 +101,41 @@ export default defineChannel({
           }).pipe(Effect.withSpan("time-travel.fork.live", { attributes: { parentSessionId: parent.sessionId } }));
 
           // Persist the lineage now; the capture hook fills in the live session's steps as they run.
+          // The live session may already have recorded events (a fast model can finish its whole
+          // turn before `send` returns), so merge the lineage into whatever capture saved, under the
+          // same per-session lock the capture hook takes, instead of overwriting it.
           const simulated = yield* buildCounterfactualForkEffect(parent, forkRequest, {
             sessionId: delivery.sessionId,
             now,
           });
-          const forkedTrace = yield* store.saveTrace({
-            ...simulated,
-            title:
-              forkRequest.title ??
-              `Live fork of “${truncate(parent.title, 60)}” @ step ${simulated.fork?.branchStepIndex ?? 0}`,
-            status: "running",
-            assistantReplies: [],
-            toolCalls: [],
-            spans: [],
-            tokenSeries: [],
-            events: [],
-            totalTokensIn: 0,
-            totalTokensOut: 0,
-            totalDurationMs: 0,
-            codeModeSavedBytes: 0,
-          });
+          const title =
+            forkRequest.title ??
+            `Live fork of “${truncate(parent.title, 60)}” @ step ${simulated.fork?.branchStepIndex ?? 0}`;
+          const locks = yield* SessionLockService;
+          const forkedTrace = yield* locks.withSessionLock(
+            delivery.sessionId,
+            Effect.gen(function* () {
+              const captured = Option.getOrNull(yield* store.findTrace(delivery.sessionId));
+              return yield* store.saveTrace(
+                captured
+                  ? { ...captured, title, ...(simulated.fork ? { fork: simulated.fork } : {}) }
+                  : {
+                      ...simulated,
+                      title,
+                      status: "running",
+                      assistantReplies: [],
+                      toolCalls: [],
+                      spans: [],
+                      tokenSeries: [],
+                      events: [],
+                      totalTokensIn: 0,
+                      totalTokensOut: 0,
+                      totalDurationMs: 0,
+                      codeModeSavedBytes: 0,
+                    },
+              );
+            }),
+          );
           return json<ForkResponse>({ forkedTrace, liveDeliveryId: delivery.deliveryId, mode: "live" }, 202);
         }),
       ),

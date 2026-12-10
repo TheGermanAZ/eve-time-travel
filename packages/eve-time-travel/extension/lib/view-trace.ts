@@ -6,6 +6,7 @@ import {
   session,
   turns,
   usage,
+  waiting,
   type CallObservation,
   type SessionView,
 } from "eve/events";
@@ -108,12 +109,16 @@ export function traceFromView(
         ? "failed"
         : "completed"
       : lastTurn?.status === "running"
-        ? "running"
+        ? waiting(view, lastTurn.turnId)?.on === "interaction"
+          ? "paused"
+          : "running"
         : lastTurn?.outcome === "failed"
           ? "failed"
           : lastTurn?.outcome === "cancelled"
             ? "cancelled"
-            : (previous?.status ?? "running");
+            : lastTurn?.outcome === "completed"
+              ? "completed"
+              : (previous?.status ?? "running");
 
   const createdAt = previous?.createdAt ?? sessionObs.startedAt ?? nowIso;
   const model = [...observedRuns].reverse().find((r) => r.modelId)?.modelId ?? previous?.model ?? "unknown";
@@ -121,7 +126,8 @@ export function traceFromView(
   const seriesIn = tokenSeries.reduce((s, p) => s + p.inputTokens, 0);
   const seriesOut = tokenSeries.reduce((s, p) => s + p.outputTokens, 0);
 
-  const spans = buildSpans(sessionId, previous?.title ?? "", view, toolCalls, observed, status, createdAt, nowIso);
+  const title = titleOf(previous?.title, userPrompts[0], sessionId);
+  const spans = buildSpans(sessionId, title, view, toolCalls, observed, status, createdAt, nowIso);
 
   const events = [...(previous?.events ?? [])];
   if (event) {
@@ -132,7 +138,7 @@ export function traceFromView(
   const endedAt = sessionObs.endedAt ?? lastTurn?.endedAt ?? nowIso;
   return {
     sessionId,
-    title: previous?.title ?? (userPrompts[0] ? truncate(userPrompts[0].replace(/\s+/g, " "), 80) : `Session ${sessionId}`),
+    title,
     agentName: previous?.agentName ?? meta.agentName,
     model,
     status,
@@ -293,6 +299,17 @@ function buildSpans(
 function timing(startedAt?: string, endedAt?: string): { finishedAt?: string; durationMs?: number } {
   if (!startedAt || !endedAt) return {};
   return { finishedAt: endedAt, durationMs: Math.max(0, Date.parse(endedAt) - Date.parse(startedAt)) };
+}
+
+/**
+ * A trace is titled by its first prompt. The first capture (`session.started`) runs before any
+ * message arrives, so its placeholder title gives way once a prompt is known; any other stored
+ * title, such as a fork's, is kept.
+ */
+function titleOf(previous: string | undefined, firstPrompt: string | undefined, sessionId: string): string {
+  const placeholder = `Session ${sessionId}`;
+  if (previous !== undefined && previous !== placeholder) return previous;
+  return firstPrompt ? truncate(firstPrompt.replace(/\s+/g, " "), 80) : placeholder;
 }
 
 function longer(previous: readonly string[], current: readonly string[]): string[] {
