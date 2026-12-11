@@ -18,6 +18,7 @@ import {
   type Timeline,
 } from "../_lib/timeline";
 import { COMPARE_TABS, ForkCompare, downloadEval, type CompareTab } from "./fork-compare";
+import type { ModelRouteKind } from "../../agent/lib/model-route";
 import { ForkPopover } from "./fork-popover";
 import { ForkTimeline, type ForkLane } from "./fork-timeline";
 
@@ -78,6 +79,7 @@ export function RunStudio({
   onAskDebugger,
   askLabel,
   overlayOpen,
+  modelRoute,
 }: {
   readonly selectedId: string;
   readonly initialForkId: string | undefined;
@@ -88,6 +90,7 @@ export function RunStudio({
   readonly askLabel: string;
   /** The session sheet is open: page shortcuts pause. */
   readonly overlayOpen: boolean;
+  readonly modelRoute: ModelRouteKind;
 }) {
   const queryClient = useQueryClient();
   const detailQuery = useTraceDetailQuery(selectedId);
@@ -102,6 +105,14 @@ export function RunStudio({
     () => [...(selected?.fork ? (parentDetail?.forks ?? EMPTY) : (detail?.forks ?? EMPTY))].sort(byCreated),
     [selected, parentDetail, detail],
   );
+  // A live fork runs in its own session and only its capture hook updates its trace: keep
+  // re-reading while one is still running or waiting for an approval.
+  const liveForkOpen = forkTraces.some((trace) => trace.status === "running" || trace.status === "paused");
+  useEffect(() => {
+    if (!liveForkOpen) return;
+    const timer = window.setInterval(() => void queryClient.invalidateQueries({ queryKey: traceKeys.all }), 2500);
+    return () => window.clearInterval(timer);
+  }, [liveForkOpen, queryClient]);
   const base = useMemo(() => (baseTrace ? buildTimeline(baseTrace) : null), [baseTrace]);
   const forkTimelines = useMemo(() => forkTraces.map(buildTimeline), [forkTraces]);
   const baseId = baseTrace?.sessionId ?? null;
@@ -386,6 +397,7 @@ export function RunStudio({
         error={forkError}
         onAskDebugger={() => onAskDebugger(baseTrace)}
         askLabel={askLabel}
+        modelRoute={modelRoute}
       />
     </>
   );

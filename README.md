@@ -145,8 +145,8 @@ chat and the Time-Travel Inspector.
 | Generative UI | `@json-render/shadcn` renders the live Trace & Diff Briefing. Inline ```` ```json-render ```` fences in replies render the same way. Specs are validated with Effect `Schema`; the source has zero `zod` imports. |
 | Analytics | `@vercel/analytics` events `scenario_run`, `trace_forked`, and `eval_exported`, plus `@vercel/speed-insights`. |
 
-**Test totals:** 113 Vitest tests, made up of 88 extension tests in `packages/eve-time-travel` and
-25 showcase frontend tests in `apps/showcase`.
+**Test totals:** 142 Vitest tests, made up of 93 extension tests in `packages/eve-time-travel` and
+49 showcase tests in `apps/showcase` (frontend helpers and the offline mock model's scripts).
 
 **Podman hosts:** if Podman lacks `policy.json`, prefix local `eve` commands with
 `EVE_DOCKER_PATH=/nonexistent/docker`, for example `EVE_DOCKER_PATH=/nonexistent/docker pnpm --filter showcase exec eve info`
@@ -172,6 +172,113 @@ chat and the Time-Travel Inspector.
     └── evals/                    # eve eval suites
 ```
 
+## Offline demo
+
+Every flow works without an AI Gateway key, a Blob token, or network access:
+
+```bash
+pnpm install
+pnpm demo            # or: pnpm demo --fresh, to start again from the two sample traces
+```
+
+Open <http://localhost:3101> (`PORT=<port> pnpm demo` picks another port). `pnpm demo` builds the
+extension and starts the showcase with `SHOWCASE_MOCK_MODEL=1`: a scripted model
+(`apps/showcase/agent/lib/mock-model.ts`) that calls the real tools, Code Mode, and `gated_patch`
+exactly as each scenario asks. Traces go to `apps/showcase/.data/demo/time-travel`. Live forks run
+on the same scripted model, so they cost nothing.
+
+Walkthrough (keyboard shortcuts work when focus isn't in a text field; click the headline first):
+
+1. **Sample run.** The page opens on *Lisbon trip planner: flaky flights API + review bloat*. The
+   headline reads "This run failed at step 5 … 1 of its 1 fork finishes the job." The timeline lists
+   steps 0–5 and one fork lane, *Summarized reviews instead of 1,000 raw ones* (`@3 · output +
+   steering`, completed, −517.6K tok). The header shows **Traces on local disk**.
+2. **Trace picker.** Click the run title in the breadcrumb. The list shows every run with its id,
+   status, fork count, and a `sample` tag; **Refresh** re-reads the store. Press Esc.
+3. **Playhead.** Press ← / → (or `[` / `]`): the playhead moves and the header button follows
+   (**Fork at step 2**, **Fork at step 4**). The ▶ button replays the run one step at a time. ↑ / ↓
+   (or `k` / `j`) switch between fork lanes.
+4. **Compare tabs.** Press `1`–`4`: **Step** (original and fork output at the playhead), **Diff**
+   (step table and a word diff of the final reply), **Tokens** (context curve against the 200K
+   budget), **Eval** (a generated `lisbon-trip-planner-….eval.ts`; "the source run failed, so this
+   test stays red"). **Download** in the Eval tab, or **Export eval** in the header, saves the file.
+5. **Simulated fork.** Press `F`. The form opens at the playhead's step. Type a steering message and
+   click **Run simulated fork**: a new lane appears, selected, with its diff.
+6. **Live session.** Click **Live session** (top right). Click **New session** before each scenario
+   so each one becomes its own run. Click **Healthy check**: two tool cards (telemetry, release
+   health) complete, and the reply gives "Release verdict for checkout-api 2026.12.08-rc1: HOLD."
+   with the numbers, blocker, and warnings. A **Checkpoint: steps 0–1 forkable** line ends the turn.
+7. **Flaky API 503.** New session, then **Flaky API 503**: the *Querying error logs for
+   payments-worker* card fails, and the reply quotes the 503 and says to fork the failed
+   `query_error_logs` step. Click the **Checkpoint** line: the sheet closes and the inspector shows
+   this run.
+8. **Patch the failed output.** Press `F` (**Fork at step 0**), tick **Replace what
+   query_error_logs returned**, and replace the JSON with a healthy result, for example
+   `{"service":"payments-worker","query":null,"total":42,"returned":0,"truncated":false,"topSignatures":[{"signature":"PoolExhausted","count":30,"firstSeen":"2026-12-08T13:00:00.000Z","lastSeen":"2026-12-08T14:00:00.000Z","sampleTraceId":"t1"}],"entries":[]}`.
+   Click **Run simulated fork**. Press `2`: step 0 shows the 503 against the patched output.
+9. **Live fork.** Press `F` again, patch the output the same way, switch **Run** to **Live**, and
+   click **Run live fork**. The lane shows *running*, then *completed* within a few seconds. The
+   Diff tab's reply diff shows the fork's answer: "Error logs for payments-worker: 42 errors … Live
+   fork: used the patched query_error_logs output instead of calling it."
+10. **Context bloat + Code Mode.** Open the session, New session, **Context bloat + Code Mode**: a
+    direct `fetch_service_telemetry` card, then a **Workflow** `code mode` card with ten `in VM`
+    calls. The reply lists the top 3 hotspots and compares about 271 KB put into context by the
+    direct call with about 5.5 MB kept in the QuickJS VM. Click the Checkpoint: the timeline marks
+    each VM call ("Kept 1.14 MB in the VM"), and `3` shows the token curve.
+11. **Approve and reject.** New session, **Gated patch**: telemetry and log cards, then an approval
+    card, "Approve config_patch for checkout-api?", with the plan and the evidence. The header
+    button reads **Approval needed**. Click **Apply mitigation**: the card reads "Answered: Apply
+    mitigation" and the reply "Mitigation patch_… applied to checkout-api after approval." Run it
+    again in a new session and click **Reject**: "Answered: Reject" and "… was not applied to
+    checkout-api (rejected). No changes were made."
+12. **Fork the approval live.** Click the Checkpoint, press ← until **Fork at step 0**, press `F`,
+    type the steering `Prefer a rollback.`, choose **Live**, and run it. The lane shows *paused* and
+    the fork header says "This live fork is waiting for an approval. **Answer it in its session**".
+    Click the link: the page reloads with the fork's session open on "Approve rollback for
+    checkout-api?". Click **Apply mitigation**; the reply ends "Live fork: steering applied: “Prefer
+    a rollback”". Close the sheet: the lane turns *completed*.
+13. **Ask the debugger.** Press `F` and click **Ask the debugger**. The session runs
+    `time_travel__inspect_trace` on the run and replies with Run, Root cause, Evidence, Fix to try,
+    and Verification. Offline, the scripted model runs that tool itself; with a real model key, the
+    `time_travel__debugger` subagent does the analysis.
+14. **Briefing.** In the session sheet, open **Trace and diff briefing** for the generated report
+    of the selected run and its fork.
+15. **Your runs.** Open the trace picker again: each scenario is a run (newest first, with its fork
+    count), and the sample sits at the bottom.
+
+## Run against Claude with an Anthropic key
+
+No AI Gateway key? An Anthropic API key is enough to run every flow on real Claude models:
+
+```bash
+echo 'ANTHROPIC_API_KEY=<your key>' >> apps/showcase/.env.local
+pnpm live            # http://localhost:3101; pnpm live --fresh starts again from the samples
+```
+
+`pnpm live` is `pnpm demo` without the mock: same port (`PORT` overrides), local JSON traces in
+`apps/showcase/.data/live/time-travel`. `pnpm dev` picks up the key too (port 3000, traces in
+`.data/time-travel`).
+
+`apps/showcase/agent/lib/model-route.ts` picks the backend once at startup:
+
+| Environment | Model calls |
+| --- | --- |
+| `SHOWCASE_MOCK_MODEL=1` or `EVE_EVALUATION=1` | The scripted mock, whatever keys are set |
+| `AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN` | AI Gateway, `auto()` routing between Opus and GPT-6 Luna (unchanged) |
+| Only `ANTHROPIC_API_KEY` | Anthropic API directly, through eve's `anthropic()` helper |
+
+With only the Anthropic key, the agent runs on Claude Opus 5.5 (set `SHOWCASE_ANTHROPIC_MODEL`,
+for example `claude-sonnet-5-5`, to change it), and so does the `time_travel__debugger`
+subagent. Compaction summarizes with the turn's model. There is no decider without the gateway, so
+nothing routes to a fast model on its own; the fork form's **Model** list offers Opus 5.5,
+Sonnet 5.5, and Haiku 5.5 instead of GPT-6 Luna, and a live fork runs on the model you pick there.
+
+What changes against the offline walkthrough: the model writes its own replies, so the wording,
+the order of tool calls, and the mitigation it proposes differ from the script. In **Gated patch**,
+for example, it may also read `payments-worker` telemetry and propose a `scale_out` there rather
+than a `config_patch` on `checkout-api`, and **Ask the debugger** delegates to the debugger
+subagent instead of calling `inspect_trace` itself.
+
 ## Local quickstart
 
 Requirements: Node 26, pnpm 12.9.0.
@@ -187,7 +294,9 @@ Open <http://localhost:3000>. The inspector seeds two sample traces on first run
 trip planner and the counterfactual fork that fixes it. You can explore forks and diffs before
 running anything.
 
-Model calls go through the AI Gateway. Link the project once so local runs get credentials:
+Model calls go through the AI Gateway (or straight to Anthropic with only `ANTHROPIC_API_KEY`; see
+[Run against Claude](#run-against-claude-with-an-anthropic-key)). Link the project once so local
+runs get gateway credentials:
 
 ```bash
 cd apps/showcase
@@ -199,6 +308,8 @@ Useful scripts (run them from the repo root):
 | Command | What it does |
 | --- | --- |
 | `pnpm dev` | Build the extension and run the showcase (UI + agent) |
+| `pnpm demo` | The same, offline on port 3101 with the scripted mock model (see [Offline demo](#offline-demo)) |
+| `pnpm live` | The same on port 3101 with a real model, for example with only `ANTHROPIC_API_KEY` (see [Run against Claude](#run-against-claude-with-an-anthropic-key)) |
 | `pnpm test` | `@effect/vitest` suite for the extension (`store`, `runtime`, `contracts`, `diff`, `eval-codegen`) |
 | `pnpm typecheck` | Typecheck the extension and the showcase |
 | `pnpm eval` | Run `eve eval` against `apps/showcase/evals/` |

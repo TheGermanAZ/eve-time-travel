@@ -6,6 +6,7 @@ import { useEveAgent } from "eve/react";
 import type { TraceRecord } from "eve-time-travel/contracts";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { errorMessage } from "../_lib/api";
+import type { ModelRouteKind } from "../../agent/lib/model-route";
 import { DEBUGGER_SUBAGENT } from "../_lib/format";
 import { useInvalidateTraces, useTracesQuery } from "../_lib/queries";
 import { TraceBriefing } from "./briefing";
@@ -76,10 +77,16 @@ export function Workbench({
   initialSessionId,
   initialTraceId,
   initialForkId,
+  initialSheetOpen = false,
+  modelRoute,
 }: {
   readonly initialSessionId?: string;
   readonly initialTraceId?: string;
   readonly initialForkId?: string;
+  /** `?sheet=open`: start with the session sheet open, as a live fork's "Answer it" link does. */
+  readonly initialSheetOpen?: boolean;
+  /** Where live model calls go: AI Gateway, the Anthropic API, or the offline mock. */
+  readonly modelRoute: ModelRouteKind;
 }) {
   ensureDemoVisitorCookie();
   useUiAgentBridge();
@@ -90,8 +97,8 @@ export function Workbench({
   const [selectedId, setSelectedId] = useState<string | null>(initialTraceId ?? null);
   const userPicked = useRef(initialTraceId !== undefined);
   const timers = useRef<number[]>([]);
-  const [sessionOpen, setSessionOpen] = useState(false);
-  const [sessionMounted, setSessionMounted] = useState(false);
+  const [sessionOpen, setSessionOpen] = useState(initialSheetOpen);
+  const [sessionMounted, setSessionMounted] = useState(initialSheetOpen);
 
   // A settled turn rewrites the live trace (and any diff or eval built from it): mark every time-travel query stale.
   const scheduleSettledRefresh = useCallback(() => {
@@ -146,6 +153,7 @@ export function Workbench({
 
   const openSession = useCallback((open: boolean) => {
     if (open) setSessionMounted(true);
+    else replaceQuery({ sheet: undefined });
     setSessionOpen(open);
   }, []);
 
@@ -253,6 +261,7 @@ export function Workbench({
         onAskDebugger={askDebugger}
         askLabel="Ask the debugger"
         overlayOpen={sessionOpen}
+        modelRoute={modelRoute}
       />
     );
   } else {

@@ -109,6 +109,13 @@ export default defineHook({
         length: text.length,
       });
     },
+    async "turn.paused"(event, ctx) {
+      const { turnId, awaiting } = event.data;
+      await capture(ctx, event.type, `Turn ${turnId} waiting on ${awaiting.length} answer${awaiting.length === 1 ? "" : "s"}`, {
+        turnId,
+        awaiting: awaiting.map((item) => item.interactionId),
+      });
+    },
     async "turn.settled"(event, ctx) {
       const { turnId, outcome, error } = event.data;
       await capture(ctx, event.type, `Turn ${turnId} ${outcome}`, {
